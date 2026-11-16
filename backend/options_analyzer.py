@@ -47,6 +47,8 @@ from datetime import datetime
 
 from csv_analyzer import (
     _SYMBOL_RE,
+    CONCENTRATION_RISK_THRESHOLD,
+    MIN_TRADES_FOR_CONCENTRATION_CHECK,
     _detect_broker_format,
     _is_blank_csv_row,
     _map_required_columns,
@@ -933,6 +935,52 @@ def check_options_overtrading(
 ) -> dict | None:
     """Return an overtrading warning for options (same rules as equities)."""
     return check_overtrading(pnl_data, commissions, slippage, bid_ask_spread)
+
+
+def check_options_concentration_risk(trades: list[dict]) -> dict | None:
+    """Return a warning dict if more than 50% of option positions are in one underlying."""
+    underlying_counts: dict[str, int] = {}
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        if action not in _OPEN_OPTION_ACTIONS:
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_options_concentration_risk: trade skipped due to missing underlying at index %s",
+                index,
+            )
+            continue
+        underlying_counts[underlying] = underlying_counts.get(underlying, 0) + 1
+
+    total = sum(underlying_counts.values())
+    if total < MIN_TRADES_FOR_CONCENTRATION_CHECK:
+        return None
+
+    most_concentrated = max(underlying_counts, key=lambda name: underlying_counts[name])
+    pct = underlying_counts[most_concentrated] / total
+
+    if pct <= CONCENTRATION_RISK_THRESHOLD:
+        return None
+
+    pct_display = round(pct * 100, 1)
+    count = underlying_counts[most_concentrated]
+    return {
+        "type": "concentration_risk",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your option positions are in {most_concentrated} "
+            f"({count} of {total}). "
+            "Having more than half your positions in a single underlying increases exposure to that asset. "
+            "Consider diversifying across more underlyings to reduce concentration risk."
+        ),
+        "underlying": most_concentrated,
+        "position_count": count,
+        "total_positions": total,
+        "concentration_pct": round(pct, 4),
+    }
 
 
 def check_theta_decay_risk(trades: list[dict]) -> dict | None:
