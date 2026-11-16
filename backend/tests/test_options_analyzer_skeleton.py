@@ -91,7 +91,6 @@ class TestOptionsAnalyzerSkeleton:
     @pytest.mark.parametrize(
         "func_name",
         [
-            "calculate_options_pnl",
             "check_theta_decay_risk",
             "check_expired_worthless_pattern",
             "check_naked_selling_habit",
@@ -108,7 +107,5 @@ class TestOptionsAnalyzerSkeleton:
                 func([])
             elif func_name == "check_expired_worthless_pattern":
                 func({})
-            elif func_name == "calculate_options_pnl":
-                func([])
             else:
                 func("")

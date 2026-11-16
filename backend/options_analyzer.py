@@ -42,6 +42,7 @@ import io
 import logging
 import math
 import re
+import statistics
 from datetime import datetime
 
 from csv_analyzer import (
@@ -54,6 +55,7 @@ from csv_analyzer import (
     _parse_positive_float,
     _require_field,
     _strip_row,
+    check_disposition_effect,
     normalize_headers,
     sanitize_csv,
 )
@@ -673,10 +675,228 @@ def calculate_options_significance(trade_pnl: list[dict]) -> dict | None:
     return run_significance_tests(values)
 
 
+def _finite_nonneg_number(value: object) -> float | None:
+    """Parse a non-negative finite number from a trade leg field, or None if invalid."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return parsed
+
+
+def _positive_contracts(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and value > 0
+        and value == int(value)
+    ):
+        return int(value)
+    return None
+
+
+def _leg_multiplier_valid(trade: dict) -> int | None:
+    if "multiplier" not in trade:
+        return DEFAULT_CONTRACT_MULTIPLIER
+    mult = trade.get("multiplier")
+    if mult is None or mult == "":
+        return DEFAULT_CONTRACT_MULTIPLIER
+    if isinstance(mult, int) and mult > 0:
+        return mult
+    if (
+        isinstance(mult, float)
+        and math.isfinite(mult)
+        and mult > 0
+        and mult == int(mult)
+    ):
+        return int(mult)
+    return None
+
+
+def _leg_fees_valid(trade: dict) -> float | None:
+    fees = trade.get("fees", 0.0)
+    if fees is None or fees == "":
+        return 0.0
+    return _finite_nonneg_number(fees)
+
+
+def _matched_contract_count(open_leg: dict, close_leg: dict) -> int | None:
+    open_c = _positive_contracts(open_leg.get("contracts"))
+    close_c = _positive_contracts(close_leg.get("contracts"))
+    if open_c is None or close_c is None:
+        return None
+    return min(open_c, close_c)
+
+
+def _closed_position_pnl(open_leg: dict, close_leg: dict) -> float | None:
+    """Net P&L for one open/close pair. OASGN closes are not priced in this schema."""
+    close_action = _normalize_option_action(close_leg.get("action"))
+    if close_action == "OASGN":
+        return None
+
+    open_action = _normalize_option_action(open_leg.get("action"))
+    if open_action not in _OPEN_OPTION_ACTIONS:
+        return None
+
+    contracts = _matched_contract_count(open_leg, close_leg)
+    if contracts is None:
+        return None
+
+    mult = _leg_multiplier_valid(open_leg)
+    if mult is None:
+        return None
+
+    open_premium = _finite_nonneg_number(open_leg.get("premium"))
+    if open_premium is None:
+        return None
+
+    if close_action == "OEXP":
+        close_premium: float | None = 0.0
+    else:
+        close_premium = _finite_nonneg_number(close_leg.get("premium"))
+    if close_premium is None:
+        return None
+
+    open_fees = _leg_fees_valid(open_leg)
+    close_fees = _leg_fees_valid(close_leg)
+    if open_fees is None or close_fees is None:
+        return None
+
+    notional = contracts * mult
+    fees = open_fees + close_fees
+
+    if open_action == "BTO":
+        pnl = (close_premium - open_premium) * notional - fees
+    else:
+        pnl = (open_premium - close_premium) * notional - fees
+
+    return round(pnl, 4)
+
+
 def calculate_options_pnl(trades: list[dict]) -> dict:
     """Compute per-position P&L, equity curve, and total return from an options trade list."""
-    # TODO:
-    raise NotImplementedError
+    open_legs: dict[tuple, list[dict]] = {}
+    trade_pnl: list[dict] = []
+    cumulative_pnl = 0.0
+    deployed = 0.0
+
+    for trade in trades:
+        action = _normalize_option_action(trade.get("action"))
+        pos_key = _position_key(trade)
+        if action in _OPEN_OPTION_ACTIONS:
+            open_legs.setdefault(pos_key, []).append(trade)
+        elif action in _CLOSE_OPTION_ACTIONS:
+            if not open_legs.get(pos_key):
+                continue
+            open_leg = open_legs[pos_key].pop(0)
+            pnl = _closed_position_pnl(open_leg, trade)
+            if pnl is None:
+                continue
+            cumulative_pnl += pnl
+            contracts = _matched_contract_count(open_leg, trade)
+            open_premium = _finite_nonneg_number(open_leg.get("premium"))
+            mult = _leg_multiplier_valid(open_leg)
+            if contracts is not None and open_premium is not None and mult is not None:
+                deployed += open_premium * contracts * mult
+            trade_pnl.append(
+                {
+                    "open_date": open_leg.get("date"),
+                    "close_date": trade.get("date"),
+                    # Aliases for shared analyzers (e.g. overtrading) that expect buy/sell dates.
+                    "buy_date": open_leg.get("date"),
+                    "sell_date": trade.get("date"),
+                    "underlying": open_leg.get("underlying"),
+                    "option_type": open_leg.get("option_type"),
+                    "strike": open_leg.get("strike"),
+                    "expiration": open_leg.get("expiration"),
+                    "contracts": contracts,
+                    "open_action": _normalize_option_action(open_leg.get("action")),
+                    "close_action": action,
+                    "pnl": pnl,
+                    "cumulative_pnl": round(cumulative_pnl, 4),
+                }
+            )
+
+    running_pnl = 0.0
+    equity_curve: list[dict] = []
+    for row in sorted(trade_pnl, key=lambda t: t["close_date"]):
+        running_pnl += row["pnl"]
+        equity_curve.append(
+            {
+                "date": row["close_date"],
+                "cumulative_pnl": round(running_pnl, 4),
+            }
+        )
+
+    total_return_pct = (
+        round((cumulative_pnl / deployed) * 100, 4) if deployed > 0 else 0.0
+    )
+
+    def _holding_days(entry: dict) -> int | None:
+        try:
+            open_d = entry.get("open_date")
+            close_d = entry.get("close_date")
+            if not (open_d and close_d):
+                return None
+            days = (
+                datetime.strptime(close_d, "%Y-%m-%d")
+                - datetime.strptime(open_d, "%Y-%m-%d")
+            ).days
+            return days if days >= 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    winner_days = [
+        d
+        for t in trade_pnl
+        if t["pnl"] > 0
+        for d in [_holding_days(t)]
+        if d is not None
+    ]
+    avg_holding_days_winners = (
+        round(float(statistics.mean(winner_days)), 2) if winner_days else None
+    )
+
+    loser_days = [
+        d
+        for t in trade_pnl
+        if t["pnl"] < 0
+        for d in [_holding_days(t)]
+        if d is not None
+    ]
+    avg_holding_days_losers = (
+        round(float(statistics.mean(loser_days)), 2) if loser_days else None
+    )
+
+    return {
+        "trade_pnl": trade_pnl,
+        "equity_curve": equity_curve,
+        "total_pnl": round(cumulative_pnl, 4),
+        "total_return_pct": total_return_pct,
+        "avg_holding_days_winners": avg_holding_days_winners,
+        "avg_holding_days_losers": avg_holding_days_losers,
+    }
+
+
+def check_options_disposition_effect(pnl_data: dict) -> dict | None:
+    """Return a disposition-effect warning for options (same rules as equities)."""
+    return check_disposition_effect(pnl_data)
 
 
 def check_theta_decay_risk(trades: list[dict]) -> dict | None:
