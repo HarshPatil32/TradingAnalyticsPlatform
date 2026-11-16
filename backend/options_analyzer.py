@@ -985,10 +985,15 @@ def check_options_concentration_risk(trades: list[dict]) -> dict | None:
 
 # Long options closed with this many days or fewer to expiry count as held into the decay window
 THETA_DECAY_WINDOW_DTE = 7
-# Minimum closed long positions before a theta-decay habit warning is meaningful
+# Minimum closed long (BTO) positions before theta-decay or expired-worthless warnings
 MIN_LONG_POSITIONS_FOR_THETA_CHECK = 5
 # Fraction of eligible long positions that must be held into the window to warn
 THETA_DECAY_SHARE_THRESHOLD = 0.30
+
+# Minimum BTO positions that expired worthless before warning
+MIN_EXPIRED_WORTHLESS_COUNT = 3
+# Fraction of closed long positions that must expire worthless to warn
+EXPIRED_WORTHLESS_SHARE_THRESHOLD = 0.30
 
 
 def check_theta_decay_risk(pnl_data: dict) -> dict | None:
@@ -1098,9 +1103,56 @@ def check_theta_decay_risk(pnl_data: dict) -> dict | None:
 
 
 def check_expired_worthless_pattern(pnl_data: dict) -> dict | None:
-    """Return a warning dict if long options repeatedly expire worthless."""
-    # TODO:
-    raise NotImplementedError
+    """Warn when closed long (BTO) options often expire worthless (OEXP) at a loss."""
+    expired_losses: list[float] = []
+    eligible_count = 0
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        close_action = entry.get("close_action")
+        if not isinstance(close_action, str) or not close_action:
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+        eligible_count += 1
+        if close_action == "OEXP" and pnl < 0:
+            expired_losses.append(pnl)
+
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    expired_count = len(expired_losses)
+    if expired_count < MIN_EXPIRED_WORTHLESS_COUNT:
+        return None
+
+    share = expired_count / eligible_count
+    if share <= EXPIRED_WORTHLESS_SHARE_THRESHOLD:
+        return None
+
+    total_loss = round(abs(sum(expired_losses)), 2)
+    avg_loss = round(total_loss / expired_count, 2)
+    pct_display = round(share * 100, 1)
+
+    return {
+        "type": "expired_worthless_pattern",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your closed long options ({expired_count} of "
+            f"{eligible_count}) expired worthless, with a net loss of "
+            f"${total_loss:,.2f} on those positions (about ${avg_loss:,.2f} "
+            "per position). Consider exiting or rolling losing longs before "
+            "expiration instead of holding them to expiry."
+        ),
+        "expired_worthless": expired_count,
+        "long_positions_closed": eligible_count,
+        "expired_worthless_pct": round(share, 4),
+        "total_loss": total_loss,
+        "avg_loss": avg_loss,
+    }
 
 
 def check_naked_selling_habit(trades: list[dict]) -> dict | None:

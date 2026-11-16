@@ -91,7 +91,6 @@ class TestOptionsAnalyzerSkeleton:
     @pytest.mark.parametrize(
         "func_name",
         [
-            "check_expired_worthless_pattern",
             "check_naked_selling_habit",
             "analyze_uploaded_options",
         ],
@@ -101,7 +100,5 @@ class TestOptionsAnalyzerSkeleton:
         with pytest.raises(NotImplementedError):
             if func_name == "check_naked_selling_habit":
                 func([])
-            elif func_name == "check_expired_worthless_pattern":
-                func({})
             else:
                 func("")
