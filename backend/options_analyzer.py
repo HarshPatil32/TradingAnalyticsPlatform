@@ -56,6 +56,7 @@ from csv_analyzer import (
     _require_field,
     _strip_row,
     check_disposition_effect,
+    check_overtrading,
     normalize_headers,
     sanitize_csv,
 )
@@ -897,6 +898,41 @@ def calculate_options_pnl(trades: list[dict]) -> dict:
 def check_options_disposition_effect(pnl_data: dict) -> dict | None:
     """Return a disposition-effect warning for options (same rules as equities)."""
     return check_disposition_effect(pnl_data)
+
+
+def sum_options_reported_fees_usd(trades: list[dict]) -> float:
+    """Sum user-reported fees on legs that formed closed positions (same pairing as P&L)."""
+    open_legs: dict[tuple, list[dict]] = {}
+    total = 0.0
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        pos_key = _position_key(trade)
+        if action in _OPEN_OPTION_ACTIONS:
+            open_legs.setdefault(pos_key, []).append(trade)
+        elif action in _CLOSE_OPTION_ACTIONS:
+            if not open_legs.get(pos_key):
+                continue
+            open_leg = open_legs[pos_key].pop(0)
+            if _closed_position_pnl(open_leg, trade) is None:
+                continue
+            open_fees = _leg_fees_valid(open_leg)
+            close_fees = _leg_fees_valid(trade)
+            if open_fees is None or close_fees is None:
+                continue
+            total += open_fees + close_fees
+    return round(total, 4)
+
+
+def check_options_overtrading(
+    pnl_data: dict,
+    commissions: dict,
+    slippage: dict,
+    bid_ask_spread: dict,
+) -> dict | None:
+    """Return an overtrading warning for options (same rules as equities)."""
+    return check_overtrading(pnl_data, commissions, slippage, bid_ask_spread)
 
 
 def check_theta_decay_risk(trades: list[dict]) -> dict | None:
