@@ -91,7 +91,6 @@ class TestOptionsAnalyzerSkeleton:
     @pytest.mark.parametrize(
         "func_name",
         [
-            "check_theta_decay_risk",
             "check_expired_worthless_pattern",
             "check_naked_selling_habit",
             "analyze_uploaded_options",
@@ -100,10 +99,7 @@ class TestOptionsAnalyzerSkeleton:
     def test_public_stubs_raise_not_implemented(self, func_name):
         func = getattr(options_analyzer, func_name)
         with pytest.raises(NotImplementedError):
-            if func_name in (
-                "check_theta_decay_risk",
-                "check_naked_selling_habit",
-            ):
+            if func_name == "check_naked_selling_habit":
                 func([])
             elif func_name == "check_expired_worthless_pattern":
                 func({})

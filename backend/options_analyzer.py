@@ -983,10 +983,118 @@ def check_options_concentration_risk(trades: list[dict]) -> dict | None:
     }
 
 
-def check_theta_decay_risk(trades: list[dict]) -> dict | None:
-    """Return a warning dict if long options are held into rapid theta decay near expiration."""
-    # TODO:
-    raise NotImplementedError
+# Long options closed with this many days or fewer to expiry count as held into the decay window
+THETA_DECAY_WINDOW_DTE = 7
+# Minimum closed long positions before a theta-decay habit warning is meaningful
+MIN_LONG_POSITIONS_FOR_THETA_CHECK = 5
+# Fraction of eligible long positions that must be held into the window to warn
+THETA_DECAY_SHARE_THRESHOLD = 0.30
+
+
+def check_theta_decay_risk(pnl_data: dict) -> dict | None:
+    """Warn when long options are often held into rapid theta decay near expiration."""
+    window: list[dict] = []
+    earlier: list[dict] = []
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+
+        open_date_s = entry.get("open_date")
+        close_date_s = entry.get("close_date")
+        expiration_s = entry.get("expiration")
+        close_action = entry.get("close_action")
+        if not (open_date_s and close_date_s and expiration_s):
+            continue
+        try:
+            open_date = datetime.strptime(str(open_date_s), "%Y-%m-%d")
+            close_date = datetime.strptime(str(close_date_s), "%Y-%m-%d")
+            expiration = datetime.strptime(str(expiration_s), "%Y-%m-%d")
+        except (TypeError, ValueError):
+            continue
+
+        dte_at_open = (expiration - open_date).days
+        if close_action == "OEXP":
+            dte_at_close = 0
+        else:
+            dte_at_close = (expiration - close_date).days
+            if dte_at_close < 0:
+                continue
+
+        if dte_at_open < dte_at_close:
+            continue
+        if dte_at_open <= THETA_DECAY_WINDOW_DTE:
+            continue
+
+        position = {**entry, "pnl": pnl, "dte_at_close": dte_at_close}
+        if dte_at_close <= THETA_DECAY_WINDOW_DTE:
+            window.append(position)
+        else:
+            earlier.append(position)
+
+    eligible_count = len(window) + len(earlier)
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    held_pct = len(window) / eligible_count
+    if held_pct <= THETA_DECAY_SHARE_THRESHOLD:
+        return None
+
+    window_pnl = round(sum(p["pnl"] for p in window), 2)
+    if window_pnl >= 0:
+        return None
+
+    window_avg_pnl = round(window_pnl / len(window), 2)
+    earlier_avg_pnl = (
+        round(sum(p["pnl"] for p in earlier) / len(earlier), 2) if earlier else None
+    )
+    avg_dte_at_close = round(
+        float(statistics.mean(p["dte_at_close"] for p in window)), 2
+    )
+    expired_worthless = sum(1 for p in window if p.get("close_action") == "OEXP")
+    held_pct_display = round(held_pct * 100, 1)
+
+    earlier_note = ""
+    if earlier_avg_pnl is not None:
+        if earlier_avg_pnl >= 0:
+            earlier_note = (
+                f" Longs closed earlier averaged a ${earlier_avg_pnl:,.2f} "
+                "gain per position."
+            )
+        else:
+            earlier_note = (
+                f" Longs closed earlier averaged a ${abs(earlier_avg_pnl):,.2f} "
+                "loss per position."
+            )
+
+    return {
+        "type": "theta_decay_risk",
+        "level": "warning",
+        "message": (
+            f"{held_pct_display}% of your closed long options ({len(window)} of "
+            f"{eligible_count}) were held into the final {THETA_DECAY_WINDOW_DTE} days "
+            f"before expiration, with a net loss of ${abs(window_pnl):,.2f} on those "
+            f"positions (about ${abs(window_avg_pnl):,.2f} per position)."
+            f"{earlier_note} "
+            "Theta decay accelerates sharply in that window. Consider setting a rule to "
+            f"close or roll long options before {THETA_DECAY_WINDOW_DTE} days to "
+            "expiration."
+        ),
+        "window_dte": THETA_DECAY_WINDOW_DTE,
+        "long_positions_closed": eligible_count,
+        "held_into_window": len(window),
+        "held_into_window_pct": round(held_pct, 4),
+        "expired_worthless": expired_worthless,
+        "avg_dte_at_close": avg_dte_at_close,
+        "window_pnl": round(window_pnl, 2),
+        "window_avg_pnl": window_avg_pnl,
+        "earlier_avg_pnl": earlier_avg_pnl,
+    }
 
 
 def check_expired_worthless_pattern(pnl_data: dict) -> dict | None:
