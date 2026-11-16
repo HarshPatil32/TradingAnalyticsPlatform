@@ -995,6 +995,11 @@ MIN_EXPIRED_WORTHLESS_COUNT = 3
 # Fraction of closed long positions that must expire worthless to warn
 EXPIRED_WORTHLESS_SHARE_THRESHOLD = 0.30
 
+# Minimum naked short opens before habit warning
+MIN_NAKED_SHORT_COUNT = 3
+# Fraction of STO opens that must be naked to warn
+NAKED_SHORT_SHARE_THRESHOLD = 0.30
+
 
 def check_theta_decay_risk(pnl_data: dict) -> dict | None:
     """Warn when long options are often held into rapid theta decay near expiration."""
@@ -1155,10 +1160,133 @@ def check_expired_worthless_pattern(pnl_data: dict) -> dict | None:
     }
 
 
+def _parse_trade_expiration_date(trade: dict) -> datetime | None:
+    expiration_s = str(trade.get("expiration") or "").strip()
+    if not expiration_s:
+        return None
+    try:
+        return datetime.strptime(expiration_s, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _long_leg_for_coverage(trade: dict) -> tuple[str, str, float, datetime] | None:
+    """Return (underlying, option_type, strike, expiration) for a usable BTO leg."""
+    underlying = str(trade.get("underlying") or "").strip().upper()
+    if not underlying:
+        return None
+    option_type = str(trade.get("option_type") or "").strip().upper()
+    if option_type not in VALID_OPTION_TYPES:
+        return None
+    strike_raw = trade.get("strike")
+    if _is_invalid_positive(strike_raw):
+        return None
+    strike = float(strike_raw)  # type: ignore[arg-type]
+    expiration = _parse_trade_expiration_date(trade)
+    if expiration is None:
+        return None
+    return (underlying, option_type, strike, expiration)
+
+
+def _short_covered_by_longs(
+    sto_underlying: str,
+    sto_type: str,
+    sto_exp: datetime,
+    long_legs: list[tuple[str, str, float, datetime]],
+) -> bool:
+    for underlying, option_type, _long_strike, long_exp in long_legs:
+        if underlying != sto_underlying or option_type != sto_type:
+            continue
+        if long_exp < sto_exp:
+            continue
+        return True
+    return False
+
+
 def check_naked_selling_habit(trades: list[dict]) -> dict | None:
     """Return a warning dict if naked/undefined-risk selling is a recurring habit."""
-    # TODO:
-    raise NotImplementedError
+    long_legs: list[tuple[str, str, float, datetime]] = []
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+        if _normalize_option_action(trade.get("action")) != "BTO":
+            continue
+        leg = _long_leg_for_coverage(trade)
+        if leg is not None:
+            long_legs.append(leg)
+
+    short_positions_opened = 0
+    naked_short_count = 0
+    naked_calls = 0
+    naked_puts = 0
+    naked_underlyings: set[str] = set()
+
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        if _normalize_option_action(trade.get("action")) != "STO":
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        option_type = str(trade.get("option_type") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_naked_selling_habit: trade skipped due to missing underlying at index %s",
+                index,
+            )
+            continue
+        if option_type not in VALID_OPTION_TYPES:
+            continue
+        if _is_invalid_positive(trade.get("strike")):
+            continue
+        sto_exp = _parse_trade_expiration_date(trade)
+        if sto_exp is None:
+            continue
+
+        short_positions_opened += 1
+        if _short_covered_by_longs(underlying, option_type, sto_exp, long_legs):
+            continue
+
+        naked_short_count += 1
+        naked_underlyings.add(underlying)
+        if option_type == "CALL":
+            naked_calls += 1
+        else:
+            naked_puts += 1
+
+    if naked_short_count < MIN_NAKED_SHORT_COUNT:
+        return None
+
+    share = naked_short_count / short_positions_opened
+    if share <= NAKED_SHORT_SHARE_THRESHOLD:
+        return None
+
+    pct_display = round(share * 100, 1)
+    underlyings_sorted = sorted(naked_underlyings)
+    underlying_note = ", ".join(underlyings_sorted)
+
+    return {
+        "type": "naked_selling_habit",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your short option positions ({naked_short_count} of "
+            f"{short_positions_opened}) were opened without a protective long leg. "
+            "Short calls can carry unlimited upside risk; short puts can involve "
+            "very large losses. Consider defined-risk spreads and position-size limits. "
+            "This analysis cannot detect cash-secured puts or covered calls from "
+            "options data alone."
+            + (
+                f" Naked shorts included underlyings: {underlying_note}."
+                if underlying_note
+                else ""
+            )
+        ),
+        "naked_short_count": naked_short_count,
+        "short_positions_opened": short_positions_opened,
+        "naked_short_pct": round(share, 4),
+        "naked_calls": naked_calls,
+        "naked_puts": naked_puts,
+        "underlyings": underlyings_sorted,
+    }
 
 
 def analyze_uploaded_options(csv_data: str) -> dict:

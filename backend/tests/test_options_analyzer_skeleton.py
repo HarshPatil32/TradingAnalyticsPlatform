@@ -91,14 +91,10 @@ class TestOptionsAnalyzerSkeleton:
     @pytest.mark.parametrize(
         "func_name",
         [
-            "check_naked_selling_habit",
             "analyze_uploaded_options",
         ],
     )
     def test_public_stubs_raise_not_implemented(self, func_name):
         func = getattr(options_analyzer, func_name)
         with pytest.raises(NotImplementedError):
-            if func_name == "check_naked_selling_habit":
-                func([])
-            else:
-                func("")
+            func("")
