@@ -167,6 +167,8 @@ class TestCheckExpirationWeekClusteringWarns:
         assert "third Friday" in result["message"]
         assert result["earnings_count"] is None
         assert result["earnings_pct"] is None
+        assert result["expiration_week_flagged"] is True
+        assert result["earnings_flagged"] is False
 
 
 class TestCheckEarningsClustering:
@@ -194,6 +196,7 @@ class TestCheckEarningsClustering:
             result["earnings_count"] / result["trades_considered"], 4
         )
         assert "earnings" in result["message"].lower()
+        assert result["earnings_flagged"] is True
 
     def test_earnings_window_boundary_day_three_counts(self):
         earnings = {"AAPL": ["2024-02-01"]}
@@ -296,3 +299,5 @@ class TestCheckExpirationEarningsClusteringRobustness:
         assert result["expiration_week_count"] >= 11
         assert result["earnings_count"] is not None
         assert result["earnings_count"] >= 4
+        assert result["expiration_week_flagged"] is True
+        assert result["earnings_flagged"] is True

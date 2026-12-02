@@ -905,7 +905,14 @@ def calculate_options_pnl(trades: list[dict]) -> dict:
 
 def check_options_disposition_effect(pnl_data: dict) -> dict | None:
     """Return a disposition-effect warning for options (same rules as equities)."""
-    return check_disposition_effect(pnl_data)
+    flag = check_disposition_effect(pnl_data)
+    if flag is None:
+        return None
+    return {
+        **flag,
+        "avg_winner_days": pnl_data.get("avg_holding_days_winners"),
+        "avg_loser_days": pnl_data.get("avg_holding_days_losers"),
+    }
 
 
 def sum_options_reported_fees_usd(trades: list[dict]) -> float:
@@ -1253,6 +1260,8 @@ def check_expiration_earnings_clustering(
         "expiration_week_count": exp_count,
         "expiration_week_pct": round(exp_pct, 4),
         "expiration_week_baseline_pct": round(exp_baseline, 4),
+        "expiration_week_flagged": exp_warn,
+        "earnings_flagged": earnings_warn,
         "earnings_count": earnings_count,
         "earnings_pct": round(earnings_pct, 4) if earnings_pct is not None else None,
         "earnings_baseline_pct": (
