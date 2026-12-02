@@ -51,6 +51,8 @@ class TestCalculateOptionsPnlLong:
         row = result["trade_pnl"][0]
         assert row["pnl"] == (4.0 - 2.0) * 100 - 1.5
         assert row["close_action"] == "STC"
+        assert row["open_premium"] == 2.0
+        assert row["cost"] == 200.0
         assert result["total_pnl"] == row["pnl"]
         assert row["cumulative_pnl"] == row["pnl"]
 
@@ -70,7 +72,10 @@ class TestCalculateOptionsPnlShort:
             _opt(action="BTC", date="2024-01-15", premium=1.0),
         ]
         result = calculate_options_pnl(trades)
-        assert result["trade_pnl"][0]["pnl"] == (3.0 - 1.0) * 100
+        row = result["trade_pnl"][0]
+        assert row["pnl"] == (3.0 - 1.0) * 100
+        assert row["open_premium"] == 3.0
+        assert row["cost"] == 300.0
 
     def test_short_loser(self):
         trades = [
@@ -175,7 +180,10 @@ class TestCalculateOptionsPnlContractsAndMultiplier:
             _opt(action="STC", contracts=2, premium=2.5),
         ]
         result = calculate_options_pnl(trades)
-        assert result["trade_pnl"][0]["pnl"] == (2.5 - 1.5) * 2 * 100
+        row = result["trade_pnl"][0]
+        assert row["pnl"] == (2.5 - 1.5) * 2 * 100
+        assert row["open_premium"] == 1.5
+        assert row["cost"] == 300.0
 
     def test_custom_multiplier(self):
         trades = [

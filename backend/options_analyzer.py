@@ -815,8 +815,9 @@ def calculate_options_pnl(trades: list[dict]) -> dict:
             contracts = _matched_contract_count(open_leg, trade)
             open_premium = _finite_nonneg_number(open_leg.get("premium"))
             mult = _leg_multiplier_valid(open_leg)
-            if contracts is not None and open_premium is not None and mult is not None:
-                deployed += open_premium * contracts * mult
+            # _closed_position_pnl already validated contracts, premium, and multiplier.
+            cost = round(open_premium * contracts * mult, 4)  # type: ignore[operator]
+            deployed += open_premium * contracts * mult  # type: ignore[operator]
             trade_pnl.append(
                 {
                     "open_date": open_leg.get("date"),
@@ -832,6 +833,8 @@ def calculate_options_pnl(trades: list[dict]) -> dict:
                     "open_action": _normalize_option_action(open_leg.get("action")),
                     "close_action": action,
                     "pnl": pnl,
+                    "open_premium": open_premium,
+                    "cost": cost,
                     "cumulative_pnl": round(cumulative_pnl, 4),
                 }
             )
@@ -999,6 +1002,13 @@ EXPIRED_WORTHLESS_SHARE_THRESHOLD = 0.30
 MIN_NAKED_SHORT_COUNT = 3
 # Fraction of STO opens that must be naked to warn
 NAKED_SHORT_SHARE_THRESHOLD = 0.30
+
+# Max open premium per share to treat as a lottery ticket (proxy for low delta)
+LOTTERY_MAX_PREMIUM = 0.50
+# Minimum cheap longs before lottery-habit warning
+MIN_LOTTERY_COUNT = 3
+# Fraction of closed long positions that must be lottery tickets to warn
+LOTTERY_SHARE_THRESHOLD = 0.30
 
 
 def check_theta_decay_risk(pnl_data: dict) -> dict | None:
@@ -1286,6 +1296,125 @@ def check_naked_selling_habit(trades: list[dict]) -> dict | None:
         "naked_calls": naked_calls,
         "naked_puts": naked_puts,
         "underlyings": underlyings_sorted,
+    }
+
+
+def _dte_at_open_days(entry: dict) -> int | None:
+    open_date_s = entry.get("open_date")
+    expiration_s = entry.get("expiration")
+    if not (open_date_s and expiration_s):
+        return None
+    try:
+        open_date = datetime.strptime(str(open_date_s), "%Y-%m-%d")
+        expiration = datetime.strptime(str(expiration_s), "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    dte = (expiration - open_date).days
+    return dte if dte >= 0 else None
+
+
+def check_lottery_ticket_habit(pnl_data: dict) -> dict | None:
+    """Warn when cheap long options (lottery tickets) are a recurring losing habit."""
+    lottery: list[float] = []
+    other: list[float] = []
+    lottery_cost = 0.0
+    total_long_cost = 0.0
+    lottery_wins = 0
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+        open_premium = _finite_nonneg_number(entry.get("open_premium"))
+        cost = _finite_nonneg_number(entry.get("cost"))
+        if open_premium is None or cost is None or open_premium == 0:
+            continue
+
+        dte_at_open = _dte_at_open_days(entry)
+        if dte_at_open is None:
+            continue
+
+        total_long_cost += cost
+        is_lottery = (
+            open_premium <= LOTTERY_MAX_PREMIUM and dte_at_open > THETA_DECAY_WINDOW_DTE
+        )
+        if is_lottery:
+            lottery.append(pnl)
+            lottery_cost += cost
+            if pnl > 0:
+                lottery_wins += 1
+        else:
+            other.append(pnl)
+
+    eligible_count = len(lottery) + len(other)
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    lottery_count = len(lottery)
+    if lottery_count < MIN_LOTTERY_COUNT:
+        return None
+
+    share = lottery_count / eligible_count
+    if share <= LOTTERY_SHARE_THRESHOLD:
+        return None
+
+    lottery_pnl = round(sum(lottery), 2)
+    if lottery_pnl >= 0:
+        return None
+
+    other_pnl = round(sum(other), 2)
+    other_avg_pnl = round(other_pnl / len(other), 2) if other else None
+    lottery_avg_pnl = round(lottery_pnl / lottery_count, 2)
+    premium_share = lottery_cost / total_long_cost if total_long_cost > 0 else 0.0
+    lottery_win_rate = round(lottery_wins / lottery_count, 4)
+    pct_display = round(share * 100, 1)
+    premium_share_display = round(premium_share * 100, 1)
+    win_rate_display = round(lottery_win_rate * 100, 1)
+
+    other_note = ""
+    if other_avg_pnl is not None:
+        if other_avg_pnl >= 0:
+            other_note = (
+                f" Your other long options averaged a ${other_avg_pnl:,.2f} "
+                "gain per position."
+            )
+        else:
+            other_note = (
+                f" Your other long options averaged a ${abs(other_avg_pnl):,.2f} "
+                "loss per position."
+            )
+
+    return {
+        "type": "lottery_ticket_habit",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your closed long options ({lottery_count} of "
+            f"{eligible_count}) were low-priced long options "
+            f"(opened at ${LOTTERY_MAX_PREMIUM:.2f} per share or less, with more "
+            f"than {THETA_DECAY_WINDOW_DTE} days to expiration; premium is a "
+            "stand-in because delta is not available). "
+            f"They account for {premium_share_display}% of premium spent on longs "
+            f"and had a {win_rate_display:.1f}% win rate, with a net loss of "
+            f"${abs(lottery_pnl):,.2f} on those positions (about "
+            f"${abs(lottery_avg_pnl):,.2f} per position)."
+            f"{other_note} Consider treating cheap long-dated contracts as "
+            "full-loss bets and sizing them so many losers do not dominate "
+            "your long-options budget. Occasional big winners can hide steady "
+            "losses on these positions."
+        ),
+        "lottery_count": lottery_count,
+        "long_positions_closed": eligible_count,
+        "lottery_pct": round(share, 4),
+        "premium_share_pct": round(premium_share, 4),
+        "lottery_win_rate_pct": lottery_win_rate,
+        "lottery_pnl": lottery_pnl,
+        "other_pnl": other_pnl,
+        "other_avg_pnl": other_avg_pnl,
+        "max_premium_per_share": LOTTERY_MAX_PREMIUM,
     }
 
 
