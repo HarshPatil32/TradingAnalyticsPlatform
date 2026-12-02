@@ -39,13 +39,19 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import logging
 import math
 import re
-from datetime import datetime
+import statistics
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Iterator
 
 from csv_analyzer import (
     _SYMBOL_RE,
+    CONCENTRATION_RISK_THRESHOLD,
+    MIN_TRADES_FOR_CONCENTRATION_CHECK,
     _detect_broker_format,
     _is_blank_csv_row,
     _map_required_columns,
@@ -54,6 +60,8 @@ from csv_analyzer import (
     _parse_positive_float,
     _require_field,
     _strip_row,
+    check_disposition_effect,
+    check_overtrading,
     normalize_headers,
     sanitize_csv,
 )
@@ -673,28 +681,1000 @@ def calculate_options_significance(trade_pnl: list[dict]) -> dict | None:
     return run_significance_tests(values)
 
 
+def _finite_nonneg_number(value: object) -> float | None:
+    """Parse a non-negative finite number from a trade leg field, or None if invalid."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        parsed = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return parsed
+
+
+def _positive_contracts(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and value > 0
+        and value == int(value)
+    ):
+        return int(value)
+    return None
+
+
+def _leg_multiplier_valid(trade: dict) -> int | None:
+    if "multiplier" not in trade:
+        return DEFAULT_CONTRACT_MULTIPLIER
+    mult = trade.get("multiplier")
+    if mult is None or mult == "":
+        return DEFAULT_CONTRACT_MULTIPLIER
+    if isinstance(mult, int) and mult > 0:
+        return mult
+    if (
+        isinstance(mult, float)
+        and math.isfinite(mult)
+        and mult > 0
+        and mult == int(mult)
+    ):
+        return int(mult)
+    return None
+
+
+def _leg_fees_valid(trade: dict) -> float | None:
+    fees = trade.get("fees", 0.0)
+    if fees is None or fees == "":
+        return 0.0
+    return _finite_nonneg_number(fees)
+
+
+def _matched_contract_count(open_leg: dict, close_leg: dict) -> int | None:
+    open_c = _positive_contracts(open_leg.get("contracts"))
+    close_c = _positive_contracts(close_leg.get("contracts"))
+    if open_c is None or close_c is None:
+        return None
+    return min(open_c, close_c)
+
+
+def _closed_position_pnl(open_leg: dict, close_leg: dict) -> float | None:
+    """Net P&L for one open/close pair. OASGN closes are not priced in this schema."""
+    close_action = _normalize_option_action(close_leg.get("action"))
+    if close_action == "OASGN":
+        return None
+
+    open_action = _normalize_option_action(open_leg.get("action"))
+    if open_action not in _OPEN_OPTION_ACTIONS:
+        return None
+
+    contracts = _matched_contract_count(open_leg, close_leg)
+    if contracts is None:
+        return None
+
+    mult = _leg_multiplier_valid(open_leg)
+    if mult is None:
+        return None
+
+    open_premium = _finite_nonneg_number(open_leg.get("premium"))
+    if open_premium is None:
+        return None
+
+    if close_action == "OEXP":
+        close_premium: float | None = 0.0
+    else:
+        close_premium = _finite_nonneg_number(close_leg.get("premium"))
+    if close_premium is None:
+        return None
+
+    open_fees = _leg_fees_valid(open_leg)
+    close_fees = _leg_fees_valid(close_leg)
+    if open_fees is None or close_fees is None:
+        return None
+
+    notional = contracts * mult
+    fees = open_fees + close_fees
+
+    if open_action == "BTO":
+        pnl = (close_premium - open_premium) * notional - fees
+    else:
+        pnl = (open_premium - close_premium) * notional - fees
+
+    return round(pnl, 4)
+
+
 def calculate_options_pnl(trades: list[dict]) -> dict:
     """Compute per-position P&L, equity curve, and total return from an options trade list."""
-    # TODO:
-    raise NotImplementedError
+    open_legs: dict[tuple, list[dict]] = {}
+    trade_pnl: list[dict] = []
+    cumulative_pnl = 0.0
+    deployed = 0.0
+
+    for trade in trades:
+        action = _normalize_option_action(trade.get("action"))
+        pos_key = _position_key(trade)
+        if action in _OPEN_OPTION_ACTIONS:
+            open_legs.setdefault(pos_key, []).append(trade)
+        elif action in _CLOSE_OPTION_ACTIONS:
+            if not open_legs.get(pos_key):
+                continue
+            open_leg = open_legs[pos_key].pop(0)
+            pnl = _closed_position_pnl(open_leg, trade)
+            if pnl is None:
+                continue
+            cumulative_pnl += pnl
+            contracts = _matched_contract_count(open_leg, trade)
+            open_premium = _finite_nonneg_number(open_leg.get("premium"))
+            mult = _leg_multiplier_valid(open_leg)
+            # _closed_position_pnl already validated contracts, premium, and multiplier.
+            cost = round(open_premium * contracts * mult, 4)  # type: ignore[operator]
+            deployed += open_premium * contracts * mult  # type: ignore[operator]
+            trade_pnl.append(
+                {
+                    "open_date": open_leg.get("date"),
+                    "close_date": trade.get("date"),
+                    # Aliases for shared analyzers (e.g. overtrading) that expect buy/sell dates.
+                    "buy_date": open_leg.get("date"),
+                    "sell_date": trade.get("date"),
+                    "underlying": open_leg.get("underlying"),
+                    "option_type": open_leg.get("option_type"),
+                    "strike": open_leg.get("strike"),
+                    "expiration": open_leg.get("expiration"),
+                    "contracts": contracts,
+                    "open_action": _normalize_option_action(open_leg.get("action")),
+                    "close_action": action,
+                    "pnl": pnl,
+                    "open_premium": open_premium,
+                    "cost": cost,
+                    "cumulative_pnl": round(cumulative_pnl, 4),
+                }
+            )
+
+    running_pnl = 0.0
+    equity_curve: list[dict] = []
+    for row in sorted(trade_pnl, key=lambda t: t["close_date"]):
+        running_pnl += row["pnl"]
+        equity_curve.append(
+            {
+                "date": row["close_date"],
+                "cumulative_pnl": round(running_pnl, 4),
+            }
+        )
+
+    total_return_pct = (
+        round((cumulative_pnl / deployed) * 100, 4) if deployed > 0 else 0.0
+    )
+
+    def _holding_days(entry: dict) -> int | None:
+        try:
+            open_d = entry.get("open_date")
+            close_d = entry.get("close_date")
+            if not (open_d and close_d):
+                return None
+            days = (
+                datetime.strptime(close_d, "%Y-%m-%d")
+                - datetime.strptime(open_d, "%Y-%m-%d")
+            ).days
+            return days if days >= 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    winner_days = [
+        d
+        for t in trade_pnl
+        if t["pnl"] > 0
+        for d in [_holding_days(t)]
+        if d is not None
+    ]
+    avg_holding_days_winners = (
+        round(float(statistics.mean(winner_days)), 2) if winner_days else None
+    )
+
+    loser_days = [
+        d
+        for t in trade_pnl
+        if t["pnl"] < 0
+        for d in [_holding_days(t)]
+        if d is not None
+    ]
+    avg_holding_days_losers = (
+        round(float(statistics.mean(loser_days)), 2) if loser_days else None
+    )
+
+    return {
+        "trade_pnl": trade_pnl,
+        "equity_curve": equity_curve,
+        "total_pnl": round(cumulative_pnl, 4),
+        "total_return_pct": total_return_pct,
+        "avg_holding_days_winners": avg_holding_days_winners,
+        "avg_holding_days_losers": avg_holding_days_losers,
+    }
 
 
-def check_theta_decay_risk(trades: list[dict]) -> dict | None:
-    """Return a warning dict if long options are held into rapid theta decay near expiration."""
-    # TODO:
-    raise NotImplementedError
+def check_options_disposition_effect(pnl_data: dict) -> dict | None:
+    """Return a disposition-effect warning for options (same rules as equities)."""
+    flag = check_disposition_effect(pnl_data)
+    if flag is None:
+        return None
+    return {
+        **flag,
+        "avg_winner_days": pnl_data.get("avg_holding_days_winners"),
+        "avg_loser_days": pnl_data.get("avg_holding_days_losers"),
+    }
+
+
+def sum_options_reported_fees_usd(trades: list[dict]) -> float:
+    """Sum user-reported fees on legs that formed closed positions (same pairing as P&L)."""
+    open_legs: dict[tuple, list[dict]] = {}
+    total = 0.0
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        pos_key = _position_key(trade)
+        if action in _OPEN_OPTION_ACTIONS:
+            open_legs.setdefault(pos_key, []).append(trade)
+        elif action in _CLOSE_OPTION_ACTIONS:
+            if not open_legs.get(pos_key):
+                continue
+            open_leg = open_legs[pos_key].pop(0)
+            if _closed_position_pnl(open_leg, trade) is None:
+                continue
+            open_fees = _leg_fees_valid(open_leg)
+            close_fees = _leg_fees_valid(trade)
+            if open_fees is None or close_fees is None:
+                continue
+            total += open_fees + close_fees
+    return round(total, 4)
+
+
+def check_options_overtrading(
+    pnl_data: dict,
+    commissions: dict,
+    slippage: dict,
+    bid_ask_spread: dict,
+) -> dict | None:
+    """Return an overtrading warning for options (same rules as equities)."""
+    return check_overtrading(pnl_data, commissions, slippage, bid_ask_spread)
+
+
+def check_options_concentration_risk(trades: list[dict]) -> dict | None:
+    """Return a warning dict if more than 50% of option positions are in one underlying."""
+    underlying_counts: dict[str, int] = {}
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        if action not in _OPEN_OPTION_ACTIONS:
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_options_concentration_risk: trade skipped due to missing underlying at index %s",
+                index,
+            )
+            continue
+        underlying_counts[underlying] = underlying_counts.get(underlying, 0) + 1
+
+    total = sum(underlying_counts.values())
+    if total < MIN_TRADES_FOR_CONCENTRATION_CHECK:
+        return None
+
+    most_concentrated = max(underlying_counts, key=lambda name: underlying_counts[name])
+    pct = underlying_counts[most_concentrated] / total
+
+    if pct <= CONCENTRATION_RISK_THRESHOLD:
+        return None
+
+    pct_display = round(pct * 100, 1)
+    count = underlying_counts[most_concentrated]
+    return {
+        "type": "concentration_risk",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your option positions are in {most_concentrated} "
+            f"({count} of {total}). "
+            "Having more than half your positions in a single underlying increases exposure to that asset. "
+            "Consider diversifying across more underlyings to reduce concentration risk."
+        ),
+        "underlying": most_concentrated,
+        "position_count": count,
+        "total_positions": total,
+        "concentration_pct": round(pct, 4),
+    }
+
+
+# Long options closed with this many days or fewer to expiry count as held into the decay window
+THETA_DECAY_WINDOW_DTE = 7
+# Minimum closed long (BTO) positions before theta-decay or expired-worthless warnings
+MIN_LONG_POSITIONS_FOR_THETA_CHECK = 5
+# Fraction of eligible long positions that must be held into the window to warn
+THETA_DECAY_SHARE_THRESHOLD = 0.30
+
+# Minimum BTO positions that expired worthless before warning
+MIN_EXPIRED_WORTHLESS_COUNT = 3
+# Fraction of closed long positions that must expire worthless to warn
+EXPIRED_WORTHLESS_SHARE_THRESHOLD = 0.30
+
+# Minimum naked short opens before habit warning
+MIN_NAKED_SHORT_COUNT = 3
+# Fraction of STO opens that must be naked to warn
+NAKED_SHORT_SHARE_THRESHOLD = 0.30
+
+# Max open premium per share to treat as a lottery ticket (proxy for low delta)
+LOTTERY_MAX_PREMIUM = 0.50
+# Minimum cheap longs before lottery-habit warning
+MIN_LOTTERY_COUNT = 3
+# Fraction of closed long positions that must be lottery tickets to warn
+LOTTERY_SHARE_THRESHOLD = 0.30
+
+# Minimum opening legs before expiration/earnings clustering warning
+MIN_CLUSTERING_TRADE_COUNT = 10
+# Days before/after an earnings date that count as "near earnings"
+EARNINGS_WINDOW_DAYS = 3
+# Warn when observed share exceeds baseline by at least this margin or ratio
+CLUSTERING_LIFT_MARGIN = 0.15
+CLUSTERING_LIFT_RATIO = 1.5
+MAX_EARNINGS_SYMBOLS = 500
+MAX_EARNINGS_DATES_PER_SYMBOL = 100
+# Reject implausible spans before baseline scans (about 10 years of weekdays)
+MAX_CLUSTERING_SPAN_DAYS = 365 * 10
+CLUSTERING_MIN_TRADE_YEAR = 1990
+CLUSTERING_MAX_TRADE_YEAR = 2100
+
+
+def _is_expiration_week(trade_date: datetime) -> bool:
+    """True when trade_date falls Mon-Fri of the week containing the month's third Friday."""
+    if trade_date.weekday() >= 5:
+        return False
+    friday = trade_date + timedelta(days=4 - trade_date.weekday())
+    return 15 <= friday.day <= 21
+
+
+def _iter_weekdays(start: datetime, end: datetime) -> Iterator[datetime]:
+    if end < start:
+        return
+    current = start
+    while current.date() <= end.date():
+        if current.weekday() < 5:
+            yield current
+        current += timedelta(days=1)
+
+
+def _expiration_week_baseline_pct(span_start: datetime, span_end: datetime) -> float:
+    total = 0
+    in_week = 0
+    for day in _iter_weekdays(span_start, span_end):
+        total += 1
+        if _is_expiration_week(day):
+            in_week += 1
+    return in_week / total if total else 0.0
+
+
+def _parse_trade_open_date(trade: dict) -> datetime | None:
+    date_s = str(trade.get("date") or "").strip()
+    if not date_s:
+        return None
+    try:
+        parsed = datetime.strptime(date_s, "%Y-%m-%d")
+    except ValueError:
+        return None
+    if not (CLUSTERING_MIN_TRADE_YEAR <= parsed.year <= CLUSTERING_MAX_TRADE_YEAR):
+        return None
+    return parsed
+
+
+def _normalize_earnings_dates(
+    earnings_dates: object,
+) -> dict[str, list[datetime]]:
+    if not isinstance(earnings_dates, dict) or not earnings_dates:
+        return {}
+    normalized: dict[str, list[datetime]] = {}
+    for raw_sym, raw_dates in itertools.islice(
+        earnings_dates.items(), MAX_EARNINGS_SYMBOLS
+    ):
+        if not isinstance(raw_sym, str) or not isinstance(raw_dates, list):
+            continue
+        sym = raw_sym.strip().upper()
+        if not sym:
+            continue
+        parsed: list[datetime] = []
+        for raw in raw_dates[:MAX_EARNINGS_DATES_PER_SYMBOL]:
+            if not isinstance(raw, str):
+                continue
+            try:
+                parsed.append(datetime.strptime(raw.strip(), "%Y-%m-%d"))
+            except ValueError:
+                continue
+        if not parsed:
+            continue
+        if sym in normalized:
+            normalized[sym].extend(parsed)
+        else:
+            normalized[sym] = parsed
+    return normalized
+
+
+def _date_near_earnings(
+    trade_date: datetime, earnings: list[datetime], window_days: int
+) -> bool:
+    td = trade_date.date()
+    for earnings_day in earnings:
+        if abs((td - earnings_day.date()).days) <= window_days:
+            return True
+    return False
+
+
+def _earnings_window_baseline_pct(
+    span_start: datetime,
+    span_end: datetime,
+    earnings: list[datetime],
+    window_days: int,
+) -> float:
+    if not earnings:
+        return 0.0
+    total = 0
+    near = 0
+    for day in _iter_weekdays(span_start, span_end):
+        total += 1
+        if _date_near_earnings(day, earnings, window_days):
+            near += 1
+    return near / total if total else 0.0
+
+
+def _clustering_exceeds_baseline(observed_pct: float, baseline_pct: float) -> bool:
+    if observed_pct <= baseline_pct:
+        return False
+    if baseline_pct <= 0:
+        return observed_pct >= CLUSTERING_LIFT_MARGIN
+    return observed_pct >= baseline_pct + CLUSTERING_LIFT_MARGIN or (
+        observed_pct >= baseline_pct * CLUSTERING_LIFT_RATIO
+    )
+
+
+def check_expiration_earnings_clustering(
+    trades: list[dict],
+    earnings_dates: dict[str, list[str]] | None = None,
+) -> dict | None:
+    """Warn when opening trades cluster in monthly expiration week or near earnings."""
+    opens: list[tuple[datetime, str]] = []
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        if action not in _OPEN_OPTION_ACTIONS:
+            continue
+        trade_date = _parse_trade_open_date(trade)
+        if trade_date is None:
+            logger.warning(
+                "check_expiration_earnings_clustering: trade skipped due to "
+                "unparseable or out-of-range date at index %s",
+                index,
+            )
+            continue
+        if trade_date.weekday() >= 5:
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_expiration_earnings_clustering: trade skipped due to "
+                "missing underlying at index %s",
+                index,
+            )
+            continue
+        opens.append((trade_date, underlying))
+
+    if len(opens) < MIN_CLUSTERING_TRADE_COUNT:
+        return None
+
+    span_start = min(d for d, _ in opens)
+    span_end = max(d for d, _ in opens)
+    if (span_end.date() - span_start.date()).days > MAX_CLUSTERING_SPAN_DAYS:
+        return None
+    exp_baseline = _expiration_week_baseline_pct(span_start, span_end)
+    exp_count = sum(1 for d, _ in opens if _is_expiration_week(d))
+    exp_pct = exp_count / len(opens)
+
+    earnings_map = _normalize_earnings_dates(earnings_dates)
+
+    earnings_count: int | None = None
+    earnings_pct: float | None = None
+    earnings_baseline: float | None = None
+    earnings_warn = False
+
+    if earnings_map:
+        earnings_count = 0
+        earnings_baseline_cache: dict[str, float] = {}
+        open_counts = Counter(underlying for _, underlying in opens)
+        baseline_sum = 0.0
+        for underlying, count in open_counts.items():
+            sym_dates = earnings_map.get(underlying)
+            if not sym_dates:
+                continue
+            if underlying not in earnings_baseline_cache:
+                earnings_baseline_cache[underlying] = _earnings_window_baseline_pct(
+                    span_start,
+                    span_end,
+                    sym_dates,
+                    EARNINGS_WINDOW_DAYS,
+                )
+            baseline_sum += count * earnings_baseline_cache[underlying]
+        for trade_date, underlying in opens:
+            sym_dates = earnings_map.get(underlying)
+            if sym_dates and _date_near_earnings(
+                trade_date, sym_dates, EARNINGS_WINDOW_DAYS
+            ):
+                earnings_count += 1
+        earnings_pct = earnings_count / len(opens)
+        earnings_baseline = baseline_sum / len(opens)
+        earnings_warn = _clustering_exceeds_baseline(earnings_pct, earnings_baseline)
+
+    exp_warn = _clustering_exceeds_baseline(exp_pct, exp_baseline)
+    if not exp_warn and not earnings_warn:
+        return None
+
+    exp_pct_display = round(exp_pct * 100, 1)
+    exp_base_display = round(exp_baseline * 100, 1)
+
+    parts: list[str] = []
+    if exp_warn:
+        parts.append(
+            f"{exp_pct_display}% of your opening option trades ({exp_count} of "
+            f"{len(opens)}) fell in the calendar week of the standard monthly "
+            f"expiration (third Friday), versus about {exp_base_display}% expected "
+            "over the same active span. That week often brings heightened gamma, "
+            "theta, and liquidity effects. Monthly expiry timing uses the third "
+            "Friday and does not adjust for exchange holidays."
+        )
+    if earnings_warn and earnings_pct is not None and earnings_baseline is not None:
+        earn_pct_display = round(earnings_pct * 100, 1)
+        earn_base_display = round(earnings_baseline * 100, 1)
+        parts.append(
+            f"{earn_pct_display}% of opening trades ({earnings_count} of {len(opens)}) "
+            f"were within {EARNINGS_WINDOW_DAYS} days of a supplied earnings date, "
+            f"versus about {earn_base_display}% expected over that span. Earnings "
+            "windows can bring gap and IV risk."
+        )
+    parts.append(
+        "This flags a timing pattern in when you open trades, not proof of poor "
+        "decisions."
+    )
+
+    return {
+        "type": "expiration_earnings_clustering",
+        "level": "warning",
+        "message": " ".join(parts),
+        "trades_considered": len(opens),
+        "expiration_week_count": exp_count,
+        "expiration_week_pct": round(exp_pct, 4),
+        "expiration_week_baseline_pct": round(exp_baseline, 4),
+        "expiration_week_flagged": exp_warn,
+        "earnings_flagged": earnings_warn,
+        "earnings_count": earnings_count,
+        "earnings_pct": round(earnings_pct, 4) if earnings_pct is not None else None,
+        "earnings_baseline_pct": (
+            round(earnings_baseline, 4) if earnings_baseline is not None else None
+        ),
+    }
+
+
+def check_theta_decay_risk(pnl_data: dict) -> dict | None:
+    """Warn when long options are often held into rapid theta decay near expiration."""
+    window: list[dict] = []
+    earlier: list[dict] = []
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+
+        open_date_s = entry.get("open_date")
+        close_date_s = entry.get("close_date")
+        expiration_s = entry.get("expiration")
+        close_action = entry.get("close_action")
+        if not (open_date_s and close_date_s and expiration_s):
+            continue
+        try:
+            open_date = datetime.strptime(str(open_date_s), "%Y-%m-%d")
+            close_date = datetime.strptime(str(close_date_s), "%Y-%m-%d")
+            expiration = datetime.strptime(str(expiration_s), "%Y-%m-%d")
+        except (TypeError, ValueError):
+            continue
+
+        dte_at_open = (expiration - open_date).days
+        if close_action == "OEXP":
+            dte_at_close = 0
+        else:
+            dte_at_close = (expiration - close_date).days
+            if dte_at_close < 0:
+                continue
+
+        if dte_at_open < dte_at_close:
+            continue
+        if dte_at_open <= THETA_DECAY_WINDOW_DTE:
+            continue
+
+        position = {**entry, "pnl": pnl, "dte_at_close": dte_at_close}
+        if dte_at_close <= THETA_DECAY_WINDOW_DTE:
+            window.append(position)
+        else:
+            earlier.append(position)
+
+    eligible_count = len(window) + len(earlier)
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    held_pct = len(window) / eligible_count
+    if held_pct <= THETA_DECAY_SHARE_THRESHOLD:
+        return None
+
+    window_pnl = round(sum(p["pnl"] for p in window), 2)
+    if window_pnl >= 0:
+        return None
+
+    window_avg_pnl = round(window_pnl / len(window), 2)
+    earlier_avg_pnl = (
+        round(sum(p["pnl"] for p in earlier) / len(earlier), 2) if earlier else None
+    )
+    avg_dte_at_close = round(
+        float(statistics.mean(p["dte_at_close"] for p in window)), 2
+    )
+    expired_worthless = sum(1 for p in window if p.get("close_action") == "OEXP")
+    held_pct_display = round(held_pct * 100, 1)
+
+    earlier_note = ""
+    if earlier_avg_pnl is not None:
+        if earlier_avg_pnl >= 0:
+            earlier_note = (
+                f" Longs closed earlier averaged a ${earlier_avg_pnl:,.2f} "
+                "gain per position."
+            )
+        else:
+            earlier_note = (
+                f" Longs closed earlier averaged a ${abs(earlier_avg_pnl):,.2f} "
+                "loss per position."
+            )
+
+    return {
+        "type": "theta_decay_risk",
+        "level": "warning",
+        "message": (
+            f"{held_pct_display}% of your closed long options ({len(window)} of "
+            f"{eligible_count}) were held into the final {THETA_DECAY_WINDOW_DTE} days "
+            f"before expiration, with a net loss of ${abs(window_pnl):,.2f} on those "
+            f"positions (about ${abs(window_avg_pnl):,.2f} per position)."
+            f"{earlier_note} "
+            "Theta decay accelerates sharply in that window. Consider setting a rule to "
+            f"close or roll long options before {THETA_DECAY_WINDOW_DTE} days to "
+            "expiration."
+        ),
+        "window_dte": THETA_DECAY_WINDOW_DTE,
+        "long_positions_closed": eligible_count,
+        "held_into_window": len(window),
+        "held_into_window_pct": round(held_pct, 4),
+        "expired_worthless": expired_worthless,
+        "avg_dte_at_close": avg_dte_at_close,
+        "window_pnl": round(window_pnl, 2),
+        "window_avg_pnl": window_avg_pnl,
+        "earlier_avg_pnl": earlier_avg_pnl,
+    }
 
 
 def check_expired_worthless_pattern(pnl_data: dict) -> dict | None:
-    """Return a warning dict if long options repeatedly expire worthless."""
-    # TODO:
-    raise NotImplementedError
+    """Warn when closed long (BTO) options often expire worthless (OEXP) at a loss."""
+    expired_losses: list[float] = []
+    eligible_count = 0
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        close_action = entry.get("close_action")
+        if not isinstance(close_action, str) or not close_action:
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+        eligible_count += 1
+        if close_action == "OEXP" and pnl < 0:
+            expired_losses.append(pnl)
+
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    expired_count = len(expired_losses)
+    if expired_count < MIN_EXPIRED_WORTHLESS_COUNT:
+        return None
+
+    share = expired_count / eligible_count
+    if share <= EXPIRED_WORTHLESS_SHARE_THRESHOLD:
+        return None
+
+    total_loss = round(abs(sum(expired_losses)), 2)
+    avg_loss = round(total_loss / expired_count, 2)
+    pct_display = round(share * 100, 1)
+
+    return {
+        "type": "expired_worthless_pattern",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your closed long options ({expired_count} of "
+            f"{eligible_count}) expired worthless, with a net loss of "
+            f"${total_loss:,.2f} on those positions (about ${avg_loss:,.2f} "
+            "per position). Consider exiting or rolling losing longs before "
+            "expiration instead of holding them to expiry."
+        ),
+        "expired_worthless": expired_count,
+        "long_positions_closed": eligible_count,
+        "expired_worthless_pct": round(share, 4),
+        "total_loss": total_loss,
+        "avg_loss": avg_loss,
+    }
+
+
+def _parse_trade_expiration_date(trade: dict) -> datetime | None:
+    expiration_s = str(trade.get("expiration") or "").strip()
+    if not expiration_s:
+        return None
+    try:
+        return datetime.strptime(expiration_s, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _long_leg_for_coverage(trade: dict) -> tuple[str, str, float, datetime] | None:
+    """Return (underlying, option_type, strike, expiration) for a usable BTO leg."""
+    underlying = str(trade.get("underlying") or "").strip().upper()
+    if not underlying:
+        return None
+    option_type = str(trade.get("option_type") or "").strip().upper()
+    if option_type not in VALID_OPTION_TYPES:
+        return None
+    strike_raw = trade.get("strike")
+    if _is_invalid_positive(strike_raw):
+        return None
+    strike = float(strike_raw)  # type: ignore[arg-type]
+    expiration = _parse_trade_expiration_date(trade)
+    if expiration is None:
+        return None
+    return (underlying, option_type, strike, expiration)
+
+
+def _short_covered_by_longs(
+    sto_underlying: str,
+    sto_type: str,
+    sto_exp: datetime,
+    long_legs: list[tuple[str, str, float, datetime]],
+) -> bool:
+    for underlying, option_type, _long_strike, long_exp in long_legs:
+        if underlying != sto_underlying or option_type != sto_type:
+            continue
+        if long_exp < sto_exp:
+            continue
+        return True
+    return False
 
 
 def check_naked_selling_habit(trades: list[dict]) -> dict | None:
     """Return a warning dict if naked/undefined-risk selling is a recurring habit."""
-    # TODO:
-    raise NotImplementedError
+    long_legs: list[tuple[str, str, float, datetime]] = []
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+        if _normalize_option_action(trade.get("action")) != "BTO":
+            continue
+        leg = _long_leg_for_coverage(trade)
+        if leg is not None:
+            long_legs.append(leg)
+
+    short_positions_opened = 0
+    naked_short_count = 0
+    naked_calls = 0
+    naked_puts = 0
+    naked_underlyings: set[str] = set()
+
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        if _normalize_option_action(trade.get("action")) != "STO":
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        option_type = str(trade.get("option_type") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_naked_selling_habit: trade skipped due to missing underlying at index %s",
+                index,
+            )
+            continue
+        if option_type not in VALID_OPTION_TYPES:
+            continue
+        if _is_invalid_positive(trade.get("strike")):
+            continue
+        sto_exp = _parse_trade_expiration_date(trade)
+        if sto_exp is None:
+            continue
+
+        short_positions_opened += 1
+        if _short_covered_by_longs(underlying, option_type, sto_exp, long_legs):
+            continue
+
+        naked_short_count += 1
+        naked_underlyings.add(underlying)
+        if option_type == "CALL":
+            naked_calls += 1
+        else:
+            naked_puts += 1
+
+    if naked_short_count < MIN_NAKED_SHORT_COUNT:
+        return None
+
+    share = naked_short_count / short_positions_opened
+    if share <= NAKED_SHORT_SHARE_THRESHOLD:
+        return None
+
+    pct_display = round(share * 100, 1)
+    underlyings_sorted = sorted(naked_underlyings)
+    underlying_note = ", ".join(underlyings_sorted)
+
+    return {
+        "type": "naked_selling_habit",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your short option positions ({naked_short_count} of "
+            f"{short_positions_opened}) were opened without a protective long leg. "
+            "Short calls can carry unlimited upside risk; short puts can involve "
+            "very large losses. Consider defined-risk spreads and position-size limits. "
+            "This analysis cannot detect cash-secured puts or covered calls from "
+            "options data alone."
+            + (
+                f" Naked shorts included underlyings: {underlying_note}."
+                if underlying_note
+                else ""
+            )
+        ),
+        "naked_short_count": naked_short_count,
+        "short_positions_opened": short_positions_opened,
+        "naked_short_pct": round(share, 4),
+        "naked_calls": naked_calls,
+        "naked_puts": naked_puts,
+        "underlyings": underlyings_sorted,
+    }
+
+
+def _dte_at_open_days(entry: dict) -> int | None:
+    open_date_s = entry.get("open_date")
+    expiration_s = entry.get("expiration")
+    if not (open_date_s and expiration_s):
+        return None
+    try:
+        open_date = datetime.strptime(str(open_date_s), "%Y-%m-%d")
+        expiration = datetime.strptime(str(expiration_s), "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None
+    dte = (expiration - open_date).days
+    return dte if dte >= 0 else None
+
+
+def check_lottery_ticket_habit(pnl_data: dict) -> dict | None:
+    """Warn when cheap long options (lottery tickets) are a recurring losing habit."""
+    lottery: list[float] = []
+    other: list[float] = []
+    lottery_cost = 0.0
+    total_long_cost = 0.0
+    lottery_wins = 0
+
+    for entry in pnl_data.get("trade_pnl") or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("open_action") != "BTO":
+            continue
+        pnl = _finite_pnl_from_trade_entry(entry)
+        if pnl is None:
+            continue
+        open_premium = _finite_nonneg_number(entry.get("open_premium"))
+        cost = _finite_nonneg_number(entry.get("cost"))
+        if open_premium is None or cost is None or open_premium == 0:
+            continue
+
+        dte_at_open = _dte_at_open_days(entry)
+        if dte_at_open is None:
+            continue
+
+        total_long_cost += cost
+        is_lottery = (
+            open_premium <= LOTTERY_MAX_PREMIUM and dte_at_open > THETA_DECAY_WINDOW_DTE
+        )
+        if is_lottery:
+            lottery.append(pnl)
+            lottery_cost += cost
+            if pnl > 0:
+                lottery_wins += 1
+        else:
+            other.append(pnl)
+
+    eligible_count = len(lottery) + len(other)
+    if eligible_count < MIN_LONG_POSITIONS_FOR_THETA_CHECK:
+        return None
+
+    lottery_count = len(lottery)
+    if lottery_count < MIN_LOTTERY_COUNT:
+        return None
+
+    share = lottery_count / eligible_count
+    if share <= LOTTERY_SHARE_THRESHOLD:
+        return None
+
+    lottery_pnl = round(sum(lottery), 2)
+    if lottery_pnl >= 0:
+        return None
+
+    other_pnl = round(sum(other), 2)
+    other_avg_pnl = round(other_pnl / len(other), 2) if other else None
+    lottery_avg_pnl = round(lottery_pnl / lottery_count, 2)
+    premium_share = lottery_cost / total_long_cost if total_long_cost > 0 else 0.0
+    lottery_win_rate = round(lottery_wins / lottery_count, 4)
+    pct_display = round(share * 100, 1)
+    premium_share_display = round(premium_share * 100, 1)
+    win_rate_display = round(lottery_win_rate * 100, 1)
+
+    other_note = ""
+    if other_avg_pnl is not None:
+        if other_avg_pnl >= 0:
+            other_note = (
+                f" Your other long options averaged a ${other_avg_pnl:,.2f} "
+                "gain per position."
+            )
+        else:
+            other_note = (
+                f" Your other long options averaged a ${abs(other_avg_pnl):,.2f} "
+                "loss per position."
+            )
+
+    return {
+        "type": "lottery_ticket_habit",
+        "level": "warning",
+        "message": (
+            f"{pct_display}% of your closed long options ({lottery_count} of "
+            f"{eligible_count}) were low-priced long options "
+            f"(opened at ${LOTTERY_MAX_PREMIUM:.2f} per share or less, with more "
+            f"than {THETA_DECAY_WINDOW_DTE} days to expiration; premium is a "
+            "stand-in because delta is not available). "
+            f"They account for {premium_share_display}% of premium spent on longs "
+            f"and had a {win_rate_display:.1f}% win rate, with a net loss of "
+            f"${abs(lottery_pnl):,.2f} on those positions (about "
+            f"${abs(lottery_avg_pnl):,.2f} per position)."
+            f"{other_note} Consider treating cheap long-dated contracts as "
+            "full-loss bets and sizing them so many losers do not dominate "
+            "your long-options budget. Occasional big winners can hide steady "
+            "losses on these positions."
+        ),
+        "lottery_count": lottery_count,
+        "long_positions_closed": eligible_count,
+        "lottery_pct": round(share, 4),
+        "premium_share_pct": round(premium_share, 4),
+        "lottery_win_rate_pct": lottery_win_rate,
+        "lottery_pnl": lottery_pnl,
+        "other_pnl": other_pnl,
+        "other_avg_pnl": other_avg_pnl,
+        "max_premium_per_share": LOTTERY_MAX_PREMIUM,
+    }
 
 
 def analyze_uploaded_options(csv_data: str) -> dict:

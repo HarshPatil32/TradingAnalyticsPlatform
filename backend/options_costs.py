@@ -4,6 +4,12 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
+
+from csv_analyzer import (
+    MIN_TRADES_FOR_FREQUENCY_SIGNAL,
+    OVERTRADING_COST_DRAG_THRESHOLD,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +45,14 @@ _SELL_SIDE_OPTION_ACTIONS = frozenset({"STO", "STC", "SELL"})
 def _validate_non_negative_rate(name: str, value: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
         raise ValueError(f"{name} must be >= 0, got {value}")
+
+
+def _parse_reported_fees_usd(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("reported_fees_usd must be a non-negative number.")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("reported_fees_usd must be a non-negative number.")
+    return float(value)
 
 
 def _float_from_trade_field(value: object | None, default: float = 0.0) -> float:
@@ -500,6 +514,106 @@ def aggregate_options_total_costs(
         result.update(
             calculate_options_after_cost_return(
                 gross_profit_usd, total_costs_usd, account_size
+            )
+        )
+    return result
+
+
+def _options_trades_per_year(trade_pnl: list) -> float | None:
+    """Annualised closed-trade count; logic mirrors csv_analyzer.check_overtrading."""
+    if not trade_pnl:
+        return None
+    num_closed = len(trade_pnl)
+    try:
+        buy_dates = []
+        sell_dates = []
+        for t in trade_pnl:
+            if not isinstance(t, dict):
+                continue
+            if t.get("buy_date"):
+                buy_dates.append(t["buy_date"])
+            if t.get("sell_date"):
+                sell_dates.append(t["sell_date"])
+        if not buy_dates or not sell_dates:
+            return None
+        first_date = min(buy_dates)
+        last_date = max(sell_dates)
+        total_days = (
+            datetime.strptime(last_date, "%Y-%m-%d")
+            - datetime.strptime(first_date, "%Y-%m-%d")
+        ).days
+        if total_days <= 0:
+            return None
+        return round(num_closed * 252 / total_days, 1)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def calculate_options_cost_drag_summary(
+    pnl_data: dict,
+    commissions: dict,
+    slippage: dict,
+    bid_ask_spread: dict,
+    *,
+    regulatory_fees: dict | None = None,
+    reported_fees_usd: float = 0.0,
+    account_size: float | None = None,
+) -> dict:
+    """Cost drag metrics for options; gross P&L adds back user-reported leg fees."""
+    reported = _parse_reported_fees_usd(reported_fees_usd)
+    aggregated = aggregate_options_total_costs(
+        pnl_data,
+        commissions,
+        slippage,
+        bid_ask_spread,
+        regulatory_fees=regulatory_fees,
+        account_size=None,
+    )
+    modelled_total = aggregated["total_costs_usd"]
+    total_costs_usd = round(modelled_total + reported, 4)
+
+    trade_net_pnl = _safe_gross_profit_usd(pnl_data)
+    gross_pnl_usd = round(trade_net_pnl + reported, 4)
+    net_pnl_usd = round(gross_pnl_usd - total_costs_usd, 4)
+
+    if gross_pnl_usd > 0:
+        cost_drag_pct = round(total_costs_usd / gross_pnl_usd, 4)
+    else:
+        cost_drag_pct = None
+
+    num_closed = aggregated["num_closed_trades"]
+    cost_per_trade_usd = (
+        round(total_costs_usd / num_closed, 4) if num_closed > 0 else None
+    )
+
+    trade_pnl = pnl_data.get("trade_pnl") if isinstance(pnl_data, dict) else None
+    if not isinstance(trade_pnl, list):
+        trade_pnl = []
+
+    flagged = False
+    if num_closed >= MIN_TRADES_FOR_FREQUENCY_SIGNAL and gross_pnl_usd > 0:
+        raw_drag = total_costs_usd / gross_pnl_usd
+        if raw_drag >= OVERTRADING_COST_DRAG_THRESHOLD:
+            flagged = True
+
+    components = dict(aggregated["components_usd"])
+    components["reported_fees"] = round(reported, 4)
+
+    result: dict = {
+        "total_costs_usd": total_costs_usd,
+        "cost_drag_pct": cost_drag_pct,
+        "gross_pnl_usd": gross_pnl_usd,
+        "net_pnl_usd": net_pnl_usd,
+        "cost_per_trade_usd": cost_per_trade_usd,
+        "num_closed_trades": num_closed,
+        "trades_per_year": _options_trades_per_year(trade_pnl),
+        "flagged": flagged,
+        "components_usd": components,
+    }
+    if account_size is not None:
+        result.update(
+            calculate_options_after_cost_return(
+                gross_pnl_usd, total_costs_usd, account_size
             )
         )
     return result
