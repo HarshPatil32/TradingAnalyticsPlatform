@@ -39,11 +39,14 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 import logging
 import math
 import re
 import statistics
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Iterator
 
 from csv_analyzer import (
     _SYMBOL_RE,
@@ -1009,6 +1012,253 @@ LOTTERY_MAX_PREMIUM = 0.50
 MIN_LOTTERY_COUNT = 3
 # Fraction of closed long positions that must be lottery tickets to warn
 LOTTERY_SHARE_THRESHOLD = 0.30
+
+# Minimum opening legs before expiration/earnings clustering warning
+MIN_CLUSTERING_TRADE_COUNT = 10
+# Days before/after an earnings date that count as "near earnings"
+EARNINGS_WINDOW_DAYS = 3
+# Warn when observed share exceeds baseline by at least this margin or ratio
+CLUSTERING_LIFT_MARGIN = 0.15
+CLUSTERING_LIFT_RATIO = 1.5
+MAX_EARNINGS_SYMBOLS = 500
+MAX_EARNINGS_DATES_PER_SYMBOL = 100
+# Reject implausible spans before baseline scans (about 10 years of weekdays)
+MAX_CLUSTERING_SPAN_DAYS = 365 * 10
+CLUSTERING_MIN_TRADE_YEAR = 1990
+CLUSTERING_MAX_TRADE_YEAR = 2100
+
+
+def _is_expiration_week(trade_date: datetime) -> bool:
+    """True when trade_date falls Mon-Fri of the week containing the month's third Friday."""
+    if trade_date.weekday() >= 5:
+        return False
+    friday = trade_date + timedelta(days=4 - trade_date.weekday())
+    return 15 <= friday.day <= 21
+
+
+def _iter_weekdays(start: datetime, end: datetime) -> Iterator[datetime]:
+    if end < start:
+        return
+    current = start
+    while current.date() <= end.date():
+        if current.weekday() < 5:
+            yield current
+        current += timedelta(days=1)
+
+
+def _expiration_week_baseline_pct(span_start: datetime, span_end: datetime) -> float:
+    total = 0
+    in_week = 0
+    for day in _iter_weekdays(span_start, span_end):
+        total += 1
+        if _is_expiration_week(day):
+            in_week += 1
+    return in_week / total if total else 0.0
+
+
+def _parse_trade_open_date(trade: dict) -> datetime | None:
+    date_s = str(trade.get("date") or "").strip()
+    if not date_s:
+        return None
+    try:
+        parsed = datetime.strptime(date_s, "%Y-%m-%d")
+    except ValueError:
+        return None
+    if not (CLUSTERING_MIN_TRADE_YEAR <= parsed.year <= CLUSTERING_MAX_TRADE_YEAR):
+        return None
+    return parsed
+
+
+def _normalize_earnings_dates(
+    earnings_dates: object,
+) -> dict[str, list[datetime]]:
+    if not isinstance(earnings_dates, dict) or not earnings_dates:
+        return {}
+    normalized: dict[str, list[datetime]] = {}
+    for raw_sym, raw_dates in itertools.islice(
+        earnings_dates.items(), MAX_EARNINGS_SYMBOLS
+    ):
+        if not isinstance(raw_sym, str) or not isinstance(raw_dates, list):
+            continue
+        sym = raw_sym.strip().upper()
+        if not sym:
+            continue
+        parsed: list[datetime] = []
+        for raw in raw_dates[:MAX_EARNINGS_DATES_PER_SYMBOL]:
+            if not isinstance(raw, str):
+                continue
+            try:
+                parsed.append(datetime.strptime(raw.strip(), "%Y-%m-%d"))
+            except ValueError:
+                continue
+        if not parsed:
+            continue
+        if sym in normalized:
+            normalized[sym].extend(parsed)
+        else:
+            normalized[sym] = parsed
+    return normalized
+
+
+def _date_near_earnings(
+    trade_date: datetime, earnings: list[datetime], window_days: int
+) -> bool:
+    td = trade_date.date()
+    for earnings_day in earnings:
+        if abs((td - earnings_day.date()).days) <= window_days:
+            return True
+    return False
+
+
+def _earnings_window_baseline_pct(
+    span_start: datetime,
+    span_end: datetime,
+    earnings: list[datetime],
+    window_days: int,
+) -> float:
+    if not earnings:
+        return 0.0
+    total = 0
+    near = 0
+    for day in _iter_weekdays(span_start, span_end):
+        total += 1
+        if _date_near_earnings(day, earnings, window_days):
+            near += 1
+    return near / total if total else 0.0
+
+
+def _clustering_exceeds_baseline(observed_pct: float, baseline_pct: float) -> bool:
+    if observed_pct <= baseline_pct:
+        return False
+    if baseline_pct <= 0:
+        return observed_pct >= CLUSTERING_LIFT_MARGIN
+    return observed_pct >= baseline_pct + CLUSTERING_LIFT_MARGIN or (
+        observed_pct >= baseline_pct * CLUSTERING_LIFT_RATIO
+    )
+
+
+def check_expiration_earnings_clustering(
+    trades: list[dict],
+    earnings_dates: dict[str, list[str]] | None = None,
+) -> dict | None:
+    """Warn when opening trades cluster in monthly expiration week or near earnings."""
+    opens: list[tuple[datetime, str]] = []
+    for index, trade in enumerate(trades):
+        if not isinstance(trade, dict):
+            continue
+        action = _normalize_option_action(trade.get("action"))
+        if action not in _OPEN_OPTION_ACTIONS:
+            continue
+        trade_date = _parse_trade_open_date(trade)
+        if trade_date is None:
+            logger.warning(
+                "check_expiration_earnings_clustering: trade skipped due to "
+                "unparseable or out-of-range date at index %s",
+                index,
+            )
+            continue
+        if trade_date.weekday() >= 5:
+            continue
+        underlying = str(trade.get("underlying") or "").strip().upper()
+        if not underlying:
+            logger.warning(
+                "check_expiration_earnings_clustering: trade skipped due to "
+                "missing underlying at index %s",
+                index,
+            )
+            continue
+        opens.append((trade_date, underlying))
+
+    if len(opens) < MIN_CLUSTERING_TRADE_COUNT:
+        return None
+
+    span_start = min(d for d, _ in opens)
+    span_end = max(d for d, _ in opens)
+    if (span_end.date() - span_start.date()).days > MAX_CLUSTERING_SPAN_DAYS:
+        return None
+    exp_baseline = _expiration_week_baseline_pct(span_start, span_end)
+    exp_count = sum(1 for d, _ in opens if _is_expiration_week(d))
+    exp_pct = exp_count / len(opens)
+
+    earnings_map = _normalize_earnings_dates(earnings_dates)
+
+    earnings_count: int | None = None
+    earnings_pct: float | None = None
+    earnings_baseline: float | None = None
+    earnings_warn = False
+
+    if earnings_map:
+        earnings_count = 0
+        earnings_baseline_cache: dict[str, float] = {}
+        open_counts = Counter(underlying for _, underlying in opens)
+        baseline_sum = 0.0
+        for underlying, count in open_counts.items():
+            sym_dates = earnings_map.get(underlying)
+            if not sym_dates:
+                continue
+            if underlying not in earnings_baseline_cache:
+                earnings_baseline_cache[underlying] = _earnings_window_baseline_pct(
+                    span_start,
+                    span_end,
+                    sym_dates,
+                    EARNINGS_WINDOW_DAYS,
+                )
+            baseline_sum += count * earnings_baseline_cache[underlying]
+        for trade_date, underlying in opens:
+            sym_dates = earnings_map.get(underlying)
+            if sym_dates and _date_near_earnings(
+                trade_date, sym_dates, EARNINGS_WINDOW_DAYS
+            ):
+                earnings_count += 1
+        earnings_pct = earnings_count / len(opens)
+        earnings_baseline = baseline_sum / len(opens)
+        earnings_warn = _clustering_exceeds_baseline(earnings_pct, earnings_baseline)
+
+    exp_warn = _clustering_exceeds_baseline(exp_pct, exp_baseline)
+    if not exp_warn and not earnings_warn:
+        return None
+
+    exp_pct_display = round(exp_pct * 100, 1)
+    exp_base_display = round(exp_baseline * 100, 1)
+
+    parts: list[str] = []
+    if exp_warn:
+        parts.append(
+            f"{exp_pct_display}% of your opening option trades ({exp_count} of "
+            f"{len(opens)}) fell in the calendar week of the standard monthly "
+            f"expiration (third Friday), versus about {exp_base_display}% expected "
+            "over the same active span. That week often brings heightened gamma, "
+            "theta, and liquidity effects. Monthly expiry timing uses the third "
+            "Friday and does not adjust for exchange holidays."
+        )
+    if earnings_warn and earnings_pct is not None and earnings_baseline is not None:
+        earn_pct_display = round(earnings_pct * 100, 1)
+        earn_base_display = round(earnings_baseline * 100, 1)
+        parts.append(
+            f"{earn_pct_display}% of opening trades ({earnings_count} of {len(opens)}) "
+            f"were within {EARNINGS_WINDOW_DAYS} days of a supplied earnings date, "
+            f"versus about {earn_base_display}% expected over that span. Earnings "
+            "windows can bring gap and IV risk."
+        )
+    parts.append(
+        "This flags a timing pattern in when you open trades, not proof of poor "
+        "decisions."
+    )
+
+    return {
+        "type": "expiration_earnings_clustering",
+        "level": "warning",
+        "message": " ".join(parts),
+        "trades_considered": len(opens),
+        "expiration_week_count": exp_count,
+        "expiration_week_pct": round(exp_pct, 4),
+        "expiration_week_baseline_pct": round(exp_baseline, 4),
+        "earnings_count": earnings_count,
+        "earnings_pct": round(earnings_pct, 4) if earnings_pct is not None else None,
+        "earnings_baseline_pct": (
+            round(earnings_baseline, 4) if earnings_baseline is not None else None
+        ),
+    }
 
 
 def check_theta_decay_risk(pnl_data: dict) -> dict | None:
