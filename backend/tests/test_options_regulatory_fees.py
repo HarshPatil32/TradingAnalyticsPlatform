@@ -57,12 +57,12 @@ def test_sell_side_legs_charge_all_fees():
     result = calculate_options_regulatory_fees(legs)
     notional = 5.0 * 2 * 100
     assert result["num_sell_legs"] == 1
-    assert result["occ_clearing_usd"] == pytest.approx(2 * DEFAULT_OCC_CLEARING_FEE_PER_CONTRACT)
+    assert result["occ_clearing_usd"] == pytest.approx(
+        2 * DEFAULT_OCC_CLEARING_FEE_PER_CONTRACT
+    )
     assert result["orf_usd"] == pytest.approx(2 * DEFAULT_ORF_FEE_PER_CONTRACT)
     assert result["sec_fee_usd"] == round(DEFAULT_SEC_FEE_RATE * notional, 4)
-    assert result["finra_taf_usd"] == round(
-        2 * DEFAULT_FINRA_TAF_PER_CONTRACT, 4
-    )
+    assert result["finra_taf_usd"] == round(2 * DEFAULT_FINRA_TAF_PER_CONTRACT, 4)
 
 
 def test_mixed_legs_hand_calculated_totals():
@@ -117,7 +117,9 @@ def test_custom_rate_overrides_in_rates_used():
 def test_missing_contracts_treated_as_zero():
     legs = [{"action": "BTO"}, {"contracts": 2, "action": "STC", "premium": 2.0}]
     result = calculate_options_regulatory_fees(legs)
-    assert result["occ_clearing_usd"] == pytest.approx(2 * DEFAULT_OCC_CLEARING_FEE_PER_CONTRACT)
+    assert result["occ_clearing_usd"] == pytest.approx(
+        2 * DEFAULT_OCC_CLEARING_FEE_PER_CONTRACT
+    )
     assert result["num_sell_legs"] == 1
 
 

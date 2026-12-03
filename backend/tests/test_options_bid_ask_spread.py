@@ -54,7 +54,10 @@ def test_multi_leg_total_equals_sum_of_breakdown():
 
 
 def test_missing_premium_leg_contributes_zero_spread():
-    legs = [{"contracts": 2, "action": "BTO"}, {"contracts": 1, "action": "STC", "premium": 5.0}]
+    legs = [
+        {"contracts": 2, "action": "BTO"},
+        {"contracts": 1, "action": "STC", "premium": 5.0},
+    ]
     result = calculate_options_bid_ask_spread(legs, spread_pct=0.05)
     assert result["per_leg_breakdown"][0]["spread_usd"] == 0.0
     assert result["per_leg_breakdown"][1]["spread_usd"] == pytest.approx(25.0)
@@ -140,9 +143,7 @@ def test_per_leg_avg_correct():
         {"contracts": 1, "action": "STC", "premium": 10.0},
     ]
     result = calculate_options_bid_ask_spread(legs, spread_pct=0.01)
-    assert result["per_leg_avg_usd"] == pytest.approx(
-        result["total_spread_usd"] / 2
-    )
+    assert result["per_leg_avg_usd"] == pytest.approx(result["total_spread_usd"] / 2)
 
 
 def test_spread_pct_used_echoed_in_result():
