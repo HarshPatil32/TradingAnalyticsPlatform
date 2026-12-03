@@ -2,6 +2,8 @@
 
 A web app that takes a trade history CSV, pairs buys with sells, and reports what the trades actually returned once commissions, slippage, bid-ask spread, and an estimated tax are taken out. It compares that result against buying and holding SPY and QQQ over the same dates, runs statistical significance tests on the per-trade P&L, and flags trading habits (holding losers too long, overtrading, concentration in one symbol) in plain English. The backend is a Flask API deployed on Render; the frontend is a React/Vite single-page app deployed on Vercel.
 
+**Live:** https://trading-and-options-analyzer.vercel.app
+
 ## Why I Built This
 
 Most retail traders judge themselves on gross P&L from their broker screen. That number leaves out the costs that don't show up as a line item (slippage, the spread paid on every fill, taxes on short-term gains), and it never answers the question that matters: would you have done better just holding an index fund?
