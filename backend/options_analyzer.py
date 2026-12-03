@@ -44,7 +44,7 @@ import logging
 import math
 import re
 import statistics
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timedelta
 from typing import Iterator
 
@@ -742,6 +742,66 @@ def _leg_fees_valid(trade: dict) -> float | None:
     return _finite_nonneg_number(fees)
 
 
+def _trade_sort_key(indexed: tuple[int, dict]) -> tuple[str, int, int]:
+    index, trade = indexed
+    action = _normalize_option_action(trade.get("action"))
+    return (
+        str(trade.get("date") or ""),
+        0 if action in _OPEN_OPTION_ACTIONS else 1,
+        index,
+    )
+
+
+def _prorated_leg(leg: dict, matched: int, leg_contracts: int) -> dict:
+    """Copy of a leg sized to ``matched`` contracts, with its fees split by contract."""
+    part = {**leg, "contracts": matched}
+    if matched != leg_contracts:
+        fees = _leg_fees_valid(leg)
+        if fees is not None:
+            part["fees"] = fees * matched / leg_contracts
+    return part
+
+
+def _iter_closed_lots(trades: list[dict]) -> Iterator[tuple[dict, dict]]:
+    """Yield (open_part, close_part) pairs matched FIFO by contract within a position.
+
+    Rows are walked in date order (opens before closes on the same day), so a
+    newest-first export pairs the same as an oldest-first one. A close can
+    consume several open lots, and a partial close leaves the rest of its lot
+    open for later closes. Each leg's fees are split by the contracts a pair uses.
+    """
+    open_lots: dict[tuple, deque[list]] = {}
+    indexed = [(i, t) for i, t in enumerate(trades) if isinstance(t, dict)]
+    for _, trade in sorted(indexed, key=_trade_sort_key):
+        action = _normalize_option_action(trade.get("action"))
+        pos_key = _position_key(trade)
+        if action in _OPEN_OPTION_ACTIONS:
+            contracts = _positive_contracts(trade.get("contracts"))
+            if contracts is not None:
+                open_lots.setdefault(pos_key, deque()).append([trade, contracts])
+            continue
+        if action not in _CLOSE_OPTION_ACTIONS:
+            continue
+        close_total = _positive_contracts(trade.get("contracts"))
+        lots = open_lots.get(pos_key)
+        if close_total is None or not lots:
+            continue
+        remaining = close_total
+        while remaining and lots:
+            lot = lots[0]
+            open_leg, open_left = lot
+            matched = min(remaining, open_left)
+            open_total = _positive_contracts(open_leg.get("contracts")) or matched
+            yield (
+                _prorated_leg(open_leg, matched, open_total),
+                _prorated_leg(trade, matched, close_total),
+            )
+            remaining -= matched
+            lot[1] -= matched
+            if lot[1] == 0:
+                lots.popleft()
+
+
 def _matched_contract_count(open_leg: dict, close_leg: dict) -> int | None:
     open_c = _positive_contracts(open_leg.get("contracts"))
     close_c = _positive_contracts(close_leg.get("contracts"))
@@ -797,50 +857,42 @@ def _closed_position_pnl(open_leg: dict, close_leg: dict) -> float | None:
 
 def calculate_options_pnl(trades: list[dict]) -> dict:
     """Compute per-position P&L, equity curve, and total return from an options trade list."""
-    open_legs: dict[tuple, list[dict]] = {}
     trade_pnl: list[dict] = []
     cumulative_pnl = 0.0
     deployed = 0.0
 
-    for trade in trades:
+    for open_leg, trade in _iter_closed_lots(trades):
         action = _normalize_option_action(trade.get("action"))
-        pos_key = _position_key(trade)
-        if action in _OPEN_OPTION_ACTIONS:
-            open_legs.setdefault(pos_key, []).append(trade)
-        elif action in _CLOSE_OPTION_ACTIONS:
-            if not open_legs.get(pos_key):
-                continue
-            open_leg = open_legs[pos_key].pop(0)
-            pnl = _closed_position_pnl(open_leg, trade)
-            if pnl is None:
-                continue
-            cumulative_pnl += pnl
-            contracts = _matched_contract_count(open_leg, trade)
-            open_premium = _finite_nonneg_number(open_leg.get("premium"))
-            mult = _leg_multiplier_valid(open_leg)
-            # _closed_position_pnl already validated contracts, premium, and multiplier.
-            cost = round(open_premium * contracts * mult, 4)  # type: ignore[operator]
-            deployed += open_premium * contracts * mult  # type: ignore[operator]
-            trade_pnl.append(
-                {
-                    "open_date": open_leg.get("date"),
-                    "close_date": trade.get("date"),
-                    # Aliases for shared analyzers (e.g. overtrading) that expect buy/sell dates.
-                    "buy_date": open_leg.get("date"),
-                    "sell_date": trade.get("date"),
-                    "underlying": open_leg.get("underlying"),
-                    "option_type": open_leg.get("option_type"),
-                    "strike": open_leg.get("strike"),
-                    "expiration": open_leg.get("expiration"),
-                    "contracts": contracts,
-                    "open_action": _normalize_option_action(open_leg.get("action")),
-                    "close_action": action,
-                    "pnl": pnl,
-                    "open_premium": open_premium,
-                    "cost": cost,
-                    "cumulative_pnl": round(cumulative_pnl, 4),
-                }
-            )
+        pnl = _closed_position_pnl(open_leg, trade)
+        if pnl is None:
+            continue
+        cumulative_pnl += pnl
+        contracts = _matched_contract_count(open_leg, trade)
+        open_premium = _finite_nonneg_number(open_leg.get("premium"))
+        mult = _leg_multiplier_valid(open_leg)
+        # _closed_position_pnl already validated contracts, premium, and multiplier.
+        cost = round(open_premium * contracts * mult, 4)  # type: ignore[operator]
+        deployed += open_premium * contracts * mult  # type: ignore[operator]
+        trade_pnl.append(
+            {
+                "open_date": open_leg.get("date"),
+                "close_date": trade.get("date"),
+                # Aliases for shared analyzers (e.g. overtrading) that expect buy/sell dates.
+                "buy_date": open_leg.get("date"),
+                "sell_date": trade.get("date"),
+                "underlying": open_leg.get("underlying"),
+                "option_type": open_leg.get("option_type"),
+                "strike": open_leg.get("strike"),
+                "expiration": open_leg.get("expiration"),
+                "contracts": contracts,
+                "open_action": _normalize_option_action(open_leg.get("action")),
+                "close_action": action,
+                "pnl": pnl,
+                "open_premium": open_premium,
+                "cost": cost,
+                "cumulative_pnl": round(cumulative_pnl, 4),
+            }
+        )
 
     running_pnl = 0.0
     equity_curve: list[dict] = []
@@ -917,26 +969,15 @@ def check_options_disposition_effect(pnl_data: dict) -> dict | None:
 
 def sum_options_reported_fees_usd(trades: list[dict]) -> float:
     """Sum user-reported fees on legs that formed closed positions (same pairing as P&L)."""
-    open_legs: dict[tuple, list[dict]] = {}
     total = 0.0
-    for trade in trades:
-        if not isinstance(trade, dict):
+    for open_leg, close_leg in _iter_closed_lots(trades):
+        if _closed_position_pnl(open_leg, close_leg) is None:
             continue
-        action = _normalize_option_action(trade.get("action"))
-        pos_key = _position_key(trade)
-        if action in _OPEN_OPTION_ACTIONS:
-            open_legs.setdefault(pos_key, []).append(trade)
-        elif action in _CLOSE_OPTION_ACTIONS:
-            if not open_legs.get(pos_key):
-                continue
-            open_leg = open_legs[pos_key].pop(0)
-            if _closed_position_pnl(open_leg, trade) is None:
-                continue
-            open_fees = _leg_fees_valid(open_leg)
-            close_fees = _leg_fees_valid(trade)
-            if open_fees is None or close_fees is None:
-                continue
-            total += open_fees + close_fees
+        open_fees = _leg_fees_valid(open_leg)
+        close_fees = _leg_fees_valid(close_leg)
+        if open_fees is None or close_fees is None:
+            continue
+        total += open_fees + close_fees
     return round(total, 4)
 
 
