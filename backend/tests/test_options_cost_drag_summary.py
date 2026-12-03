@@ -307,3 +307,20 @@ class TestOptionsCostDragIntegration:
             agg["total_costs_usd"] + reported
         )
         assert summary["gross_pnl_usd"] == pytest.approx(200.0 + reported)
+
+
+class TestSumOptionsReportedFeesLotMatching:
+    def test_partial_closes_count_each_fee_once(self):
+        trades = [
+            {**_paired_opt("2024-01-01", "BTO", fees=4.0), "contracts": 4},
+            {**_paired_opt("2024-01-05", "STC", fees=1.0), "contracts": 1},
+            {**_paired_opt("2024-01-06", "STC", fees=1.0), "contracts": 3},
+        ]
+        assert sum_options_reported_fees_usd(trades) == pytest.approx(6.0)
+
+    def test_newest_first_rows(self):
+        trades = [
+            _paired_opt("2024-01-02", "STC", fees=2.5),
+            _paired_opt("2024-01-01", "BTO", fees=1.0),
+        ]
+        assert sum_options_reported_fees_usd(trades) == pytest.approx(3.5)

@@ -67,9 +67,7 @@ class TestAggregateOptionsTotalCostsEdgeCases:
         assert result["cost_drag_pct"] is None
 
     def test_missing_keys_in_cost_dicts(self):
-        result = options_costs.aggregate_options_total_costs(
-            _pnl(50.0), {}, {}, {}
-        )
+        result = options_costs.aggregate_options_total_costs(_pnl(50.0), {}, {}, {})
         assert result["total_costs_usd"] == 0.0
         assert result["cost_drag_pct"] == 0.0
 
@@ -206,25 +204,35 @@ ACCOUNT_SIZE = 10_000.0
 
 class TestCalculateOptionsAfterCostReturn:
     def test_after_costs_profit_equals_gross_minus_costs(self):
-        adj = options_costs.calculate_options_after_cost_return(500.0, 50.0, ACCOUNT_SIZE)
+        adj = options_costs.calculate_options_after_cost_return(
+            500.0, 50.0, ACCOUNT_SIZE
+        )
         assert adj["after_costs_profit_usd"] == pytest.approx(450.0)
 
     def test_after_costs_pct_consistent_with_usd(self):
-        adj = options_costs.calculate_options_after_cost_return(500.0, 50.0, ACCOUNT_SIZE)
+        adj = options_costs.calculate_options_after_cost_return(
+            500.0, 50.0, ACCOUNT_SIZE
+        )
         expected_pct = adj["after_costs_profit_usd"] / ACCOUNT_SIZE * 100
         assert adj["after_costs_pct"] == pytest.approx(expected_pct, rel=1e-5)
 
     def test_zero_costs_matches_gross(self):
-        adj = options_costs.calculate_options_after_cost_return(500.0, 0.0, ACCOUNT_SIZE)
+        adj = options_costs.calculate_options_after_cost_return(
+            500.0, 0.0, ACCOUNT_SIZE
+        )
         assert adj["after_costs_pct"] == pytest.approx(adj["gross_return_pct"])
         assert adj["after_costs_profit_usd"] == pytest.approx(500.0)
 
     def test_costs_reduce_return_when_gross_positive(self):
-        adj = options_costs.calculate_options_after_cost_return(500.0, 50.0, ACCOUNT_SIZE)
+        adj = options_costs.calculate_options_after_cost_return(
+            500.0, 50.0, ACCOUNT_SIZE
+        )
         assert adj["after_costs_pct"] < adj["gross_return_pct"]
 
     def test_negative_gross_subtracts_costs(self):
-        adj = options_costs.calculate_options_after_cost_return(-100.0, 15.0, ACCOUNT_SIZE)
+        adj = options_costs.calculate_options_after_cost_return(
+            -100.0, 15.0, ACCOUNT_SIZE
+        )
         assert adj["after_costs_profit_usd"] == pytest.approx(-115.0)
         assert adj["gross_return_pct"] == pytest.approx(-1.0, rel=1e-5)
         assert adj["after_costs_pct"] == pytest.approx(-1.15, rel=1e-5)
