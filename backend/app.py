@@ -13,7 +13,11 @@ from werkzeug.utils import secure_filename
 
 import supabase_client
 from auth import optional_auth
-from csv_analyzer import FreeTierLimitExceeded, analyze_uploaded_trades
+from csv_analyzer import (
+    FreeTierLimitExceeded,
+    analyze_uploaded_trades,
+    build_api_response,
+)
 
 # Load env vars early so they are available at module scope (picked up by gunicorn too)
 load_dotenv()
@@ -904,7 +908,7 @@ def analyze_trades():
 
         if isinstance(result, dict) and result.get("error"):
             return jsonify(result), 400
-        return jsonify(result), 200
+        return jsonify(build_api_response(result)), 200
 
     except FreeTierLimitExceeded as exc:
         logger.warning("CSV upload rejected (free tier limit): %s", exc)
