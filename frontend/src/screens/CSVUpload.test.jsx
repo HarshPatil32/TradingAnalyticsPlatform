@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import '@testing-library/jest-dom'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import axios from 'axios'
 import { validateFile } from './CSVUpload.constants'
 import CSVUpload, { ResultsPanel } from './CSVUpload'
+import heartbeatService from '../services/heartbeat'
 
 vi.mock('axios', () => ({
   default: { post: vi.fn() },
@@ -58,7 +59,7 @@ describe('ResultsPanel', () => {
   const baseDetailed = {
     format: 'detailed',
     pnl: { total_pnl: 100, total_return_pct: 5 },
-    trades: [{}],
+    num_trades: 1,
     warnings: [],
     notices: [],
   }
@@ -204,5 +205,73 @@ describe('CSVUpload loading state', () => {
     expect(document.querySelector('.animate-spin')).not.toBeInTheDocument()
     // input is preserved on error, so button re-enables
     expect(screen.getByRole('button', { name: /analyze trades/i })).not.toBeDisabled()
+  })
+})
+
+describe('CSVUpload retry and server wake-up', () => {
+  const csv = 'date,symbol,action,price,shares\n2024-01-15,AAPL,BUY,185.50,10'
+  const ok = { data: { format: 'detailed' } }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    axios.post.mockReset()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    act(() => heartbeatService.setStatus('idle'))
+    vi.useRealTimers()
+  })
+
+  async function submit(onResult) {
+    render(<CSVUpload onResult={onResult} />)
+    fireEvent.change(screen.getByPlaceholderText(/paste csv data/i), { target: { value: csv } })
+    fireEvent.click(screen.getByRole('button', { name: /analyze trades/i }))
+    await act(() => vi.advanceTimersByTimeAsync(3000))
+  }
+
+  it.each([
+    ['a dropped connection', { code: 'ERR_NETWORK', message: 'Network Error' }],
+    ['a 503 while starting up', { response: { status: 503 } }],
+  ])('retries once after %s', async (_name, error) => {
+    axios.post.mockRejectedValueOnce(error).mockResolvedValueOnce(ok)
+    const onResult = vi.fn()
+    await submit(onResult)
+    expect(axios.post).toHaveBeenCalledTimes(2)
+    expect(onResult).toHaveBeenCalledWith(ok.data)
+  })
+
+  it('gives up after one retry', async () => {
+    axios.post.mockRejectedValue({ code: 'ERR_NETWORK', message: 'Network Error' })
+    await submit()
+    expect(axios.post).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('Failed to process CSV.')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a timeout', { code: 'ECONNABORTED', message: 'timeout of 60000ms exceeded' }],
+    ['a rejected file', { response: { status: 400, data: { error: 'Bad file' } } }],
+    ['the monthly limit', { response: { status: 429, data: { error: 'Limit' } } }],
+  ])('does not retry %s, which would use up another analysis', async (_name, error) => {
+    axios.post.mockRejectedValue(error)
+    await submit()
+    expect(axios.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks Analyze and explains the wait while the server wakes up', async () => {
+    render(<CSVUpload />)
+    fireEvent.change(screen.getByPlaceholderText(/paste csv data/i), { target: { value: csv } })
+    const button = screen.getByRole('button', { name: /analyze trades/i })
+
+    act(() => heartbeatService.setStatus('waking'))
+    expect(button).toBeDisabled()
+    expect(screen.queryByText(/waking up the server/i)).not.toBeInTheDocument()
+
+    await act(() => vi.advanceTimersByTimeAsync(1500))
+    expect(screen.getByText(/waking up the server/i)).toBeInTheDocument()
+
+    act(() => heartbeatService.setStatus('ready'))
+    expect(button).toBeEnabled()
+    expect(screen.queryByText(/waking up the server/i)).not.toBeInTheDocument()
   })
 })
