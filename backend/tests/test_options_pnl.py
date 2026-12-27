@@ -323,3 +323,56 @@ class TestCalculateOptionsPnlTotalReturn:
         deployed = 3.0 * 100
         assert result["total_return_pct"] == round(pnl / deployed * 100, 4)
         assert not math.isnan(result["total_return_pct"])
+
+
+class TestCalculateOptionsPnlLotMatching:
+    def test_partial_closes_use_remaining_contracts(self):
+        trades = [
+            _opt(action="BTO", date="2024-01-01", contracts=5, premium=1.0),
+            _opt(action="STC", date="2024-01-05", contracts=2, premium=2.0),
+            _opt(action="STC", date="2024-01-08", contracts=3, premium=2.0),
+        ]
+        result = calculate_options_pnl(trades)
+        assert [r["contracts"] for r in result["trade_pnl"]] == [2, 3]
+        assert result["total_pnl"] == 500.0
+
+    def test_scale_in_closed_at_once(self):
+        trades = [
+            _opt(action="BTO", date="2024-01-01", contracts=1, premium=1.0),
+            _opt(action="BTO", date="2024-01-02", contracts=1, premium=1.5),
+            _opt(action="STC", date="2024-01-10", contracts=2, premium=2.0),
+        ]
+        result = calculate_options_pnl(trades)
+        assert [r["open_date"] for r in result["trade_pnl"]] == [
+            "2024-01-01",
+            "2024-01-02",
+        ]
+        assert result["total_pnl"] == 150.0
+
+    def test_newest_first_rows_pair_like_oldest_first(self):
+        oldest_first = [
+            _opt(action="BTO", date="2024-01-01", premium=1.0),
+            _opt(action="STC", date="2024-01-05", premium=2.0),
+            _opt(action="STO", date="2024-01-06", strike=190.0, premium=3.0),
+            _opt(action="BTC", date="2024-01-09", strike=190.0, premium=1.0),
+        ]
+        forward = calculate_options_pnl(oldest_first)
+        backward = calculate_options_pnl(list(reversed(oldest_first)))
+        assert backward["total_pnl"] == forward["total_pnl"] == 300.0
+        assert backward["trade_pnl"] == forward["trade_pnl"]
+
+    def test_same_day_open_and_close_listed_close_first(self):
+        trades = [
+            _opt(action="STC", date="2024-01-02", premium=2.0),
+            _opt(action="BTO", date="2024-01-02", premium=1.0),
+        ]
+        assert calculate_options_pnl(trades)["total_pnl"] == 100.0
+
+    def test_fees_split_across_partial_closes(self):
+        trades = [
+            _opt(action="BTO", date="2024-01-01", contracts=4, premium=1.0, fees=4.0),
+            _opt(action="STC", date="2024-01-05", contracts=1, premium=1.0, fees=1.0),
+            _opt(action="STC", date="2024-01-06", contracts=3, premium=1.0, fees=1.0),
+        ]
+        pnls = [r["pnl"] for r in calculate_options_pnl(trades)["trade_pnl"]]
+        assert pnls == [-2.0, -4.0]

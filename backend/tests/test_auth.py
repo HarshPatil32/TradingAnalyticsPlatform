@@ -7,7 +7,7 @@ import jwt
 import pytest
 from flask import Flask, g, jsonify
 
-_FAKE_SECRET = "fake-jwt-secret-value-padded-here"
+_FAKE_SECRET = "fake-jwt-secret-value-long-enough-for-hs384-without-warnings"
 _OTHER_SECRET = "different-secret-value-padded-here"
 _DEFAULT_SUB = "user-123"
 _WWW_AUTHENTICATE = 'Bearer realm="api"'
