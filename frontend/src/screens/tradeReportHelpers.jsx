@@ -13,6 +13,27 @@ export function fmtRate(val, decimals = 1) {
   return `${Number(val).toFixed(decimals)}%`
 }
 
+// Cost as a signed deduction from returns. A zero cost has no sign (never "+0.0%").
+export function fmtCost(val, decimals = 1) {
+  if (val == null || isNaN(val)) return 'N/A'
+  const rounded = Number(Number(val).toFixed(decimals))
+  return rounded === 0 ? fmtRate(0, decimals) : fmtPct(val, decimals)
+}
+
+// Dollar amount with the minus sign before the currency symbol: "−$250", not "$-250"
+export function fmtUsd(val, decimals = 0) {
+  if (val == null || isNaN(val)) return 'N/A'
+  const amount = Math.abs(val).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })
+  return `${val < 0 ? '−' : ''}$${amount}`
+}
+
+export function pluralize(count, singular, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`
+}
+
 export function fmtDate(dateStr) {
   if (!dateStr) return null
   const parsed = new Date(dateStr + 'T00:00:00')
@@ -24,7 +45,6 @@ export function fmtDate(dateStr) {
 
 export function computeMetrics(result) {
   const pnl = result.pnl ?? {}
-  const trades = result.trades ?? []
   const tradePnl = pnl.trade_pnl ?? []
   const numClosed = tradePnl.length
   const grossReturnPct = pnl.total_return_pct ?? 0
@@ -37,12 +57,12 @@ export function computeMetrics(result) {
   const commissionsUsd = result.commissions?.total_commission_usd ?? 0
   const slippageUsd = result.slippage?.total_slippage_usd ?? 0
   const spreadUsd = result.bid_ask_spread?.total_spread_usd ?? 0
-  // Estimate short-term capital gains tax at 30% of gross profit.
-  // Only applied when profit is meaningful (>= $10) to avoid noise on tiny gains.
-  const estimatedTaxUsd = grossPnlUsd >= 10 ? Math.max(0, grossPnlUsd * 0.3) : 0
+  // Estimate short-term capital gains tax at 30% of the profit left after costs.
+  // Only applied when that profit is meaningful (>= $10) to avoid noise on tiny gains.
+  const afterCostsUsd = grossPnlUsd - commissionsUsd - slippageUsd - spreadUsd
+  const estimatedTaxUsd = afterCostsUsd >= 10 ? afterCostsUsd * 0.3 : 0
 
-  const netPnlUsd =
-    grossPnlUsd - commissionsUsd - slippageUsd - spreadUsd - estimatedTaxUsd
+  const netPnlUsd = afterCostsUsd - estimatedTaxUsd
   const netReturnPct = totalCapital > 0 ? (netPnlUsd / totalCapital) * 100 : 0
 
   // Costs as negative percentages of capital deployed
@@ -91,13 +111,23 @@ export function computeMetrics(result) {
   const openPositions = (result.notices ?? []).filter(
     (n) => n.type === 'unclosed_position'
   )
-  const openCount = openPositions.length
+  // The API caps long issue lists, so prefer its true totals over list lengths
+  const issueCounts = result.issue_counts ?? {}
+  const openCount = issueCounts.unclosed_position ?? openPositions.length
+
+  const unmatchedSells = warnings.filter((w) => w.type === 'unmatched_sell')
+  const duplicates = warnings.filter((w) => w.type === 'duplicate')
+  const unmatchedSellCount = issueCounts.unmatched_sell ?? unmatchedSells.length
+  const duplicateCount = issueCounts.duplicate ?? duplicates.length
 
   return {
-    numTrades: trades.length,
     numClosed,
     openCount,
     openPositions,
+    unmatchedSells,
+    unmatchedSellCount,
+    duplicates,
+    duplicateCount,
     startDate,
     endDate,
     grossReturnPct,
@@ -195,14 +225,14 @@ export function FlagIcon({ variant }) {
   )
 }
 
-// Cost values arrive as negative percentages from computeMetrics, so fmtPct correctly
+// Cost values arrive as negative percentages from computeMetrics, so fmtCost correctly
 // shows them as negative (e.g. "-0.5%"). If the backend ever returns a positive cost
-// such as a rebate, fmtPct would show "+x%" with no visual warning — revisit then.
+// such as a rebate, fmtCost would show "+x%" with no visual warning — revisit then.
 export function CostRow({ label, value }) {
   return (
     <div className="flex justify-between items-center py-2 border-b border-zinc-800 last:border-0">
       <span className="text-zinc-400 text-sm">{label}</span>
-      <span className="text-red-400 text-sm font-medium">{fmtPct(value)}</span>
+      <span className="text-red-400 text-sm font-medium">{fmtCost(value)}</span>
     </div>
   )
 }

@@ -1,7 +1,7 @@
 // Behavioral flag cards shown in the trade report
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { FlagIcon, CostRow, fmtPct, fmtDate } from './tradeReportHelpers'
+import { FlagIcon, CostRow, fmtCost, fmtPct, fmtRate, fmtDate } from './tradeReportHelpers'
 import WinRateCard from './WinRateCard'
 
 export default function BehavioralFlags({
@@ -72,7 +72,7 @@ export default function BehavioralFlags({
             <FlagIcon variant="cost" />
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-white mb-1">
-                Trading costs ate {fmtPct(Math.abs(totalCostPct))} of your returns
+                Trading costs ate {fmtRate(Math.abs(totalCostPct))} of your returns
               </h3>
               <p className="text-zinc-400 text-sm mb-4">
                 Your gross return was {fmtPct(grossReturnPct)}, but after accounting for all
@@ -89,7 +89,7 @@ export default function BehavioralFlags({
                 <div className="flex justify-between items-center pt-2">
                   <span className="text-white text-sm font-semibold">Total Impact</span>
                   <span className="text-red-400 text-sm font-semibold">
-                    {fmtPct(totalCostPct)}
+                    {fmtCost(totalCostPct)}
                   </span>
                 </div>
               </div>
@@ -201,9 +201,7 @@ export default function BehavioralFlags({
                 You currently have {openCount}{' '}
                 {openCount === 1 ? 'position' : 'positions'} that{' '}
                 {openCount === 1 ? "hasn't" : "haven't"} been closed yet. These are not
-                included in the performance calculations above. Monitor{' '}
-                {openCount === 1 ? 'this position' : 'these positions'} to avoid the
-                disposition effect.
+                included in the performance calculations above.
               </p>
               {openPositionsWithSymbol.length > 0 && (
                 <div className="mt-4 border-t border-zinc-800 pt-4">
@@ -221,9 +219,9 @@ export default function BehavioralFlags({
                   </button>
                   {showOpenPositions && (
                     <div className="mt-3 space-y-2 max-h-64 overflow-y-auto">
-                      {openPositionsWithSymbol.map((pos) => (
+                      {openPositionsWithSymbol.map((pos, i) => (
                         <div
-                          key={`${pos.symbol}-${pos.date ?? ''}`}
+                          key={`${pos.symbol}-${pos.date ?? ''}-${i}`}
                           className="flex justify-between items-center text-sm gap-4"
                         >
                           <span className="font-medium text-white">{pos.symbol}</span>

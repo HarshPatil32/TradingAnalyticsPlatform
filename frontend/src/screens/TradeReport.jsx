@@ -6,6 +6,7 @@ import BenchmarkComparison from './BenchmarkComparison'
 import BehavioralFlags from './BehavioralFlags'
 import EquityCurve from './EquityCurve'
 import CostBreakdown from './CostBreakdown'
+import DataQualityNotice from './DataQualityNotice'
 
 // computeMetrics is now in tradeReportHelpers.js — kept here as a re-export shim
 // so existing tests that import from this file continue to work.
@@ -19,12 +20,13 @@ export default function TradeReport({ result, onBack, isPro = false, onUpgrade, 
   }
 
   const {
-    numTrades, numClosed, openCount, openPositions, startDate, endDate,
+    numClosed, openCount, openPositions, startDate, endDate,
     grossReturnPct, netReturnPct, commissionsPct, slippagePct, spreadPct, taxPct, totalCostPct,
     winRate, spyReturn, qqqReturn,
     dispositionWarning, overtradingWarning, concentrationWarning, lowSampleWarning,
     avgWinnerDays, avgLoserDays, dispositionRatio,
     significance,
+    unmatchedSells, unmatchedSellCount, duplicates, duplicateCount,
   } = computeMetrics(result)
 
   const startLabel = fmtDate(startDate)
@@ -42,8 +44,14 @@ export default function TradeReport({ result, onBack, isPro = false, onUpgrade, 
           className="flex items-center gap-2 text-zinc-400 hover:text-white transition-colors text-sm mb-8"
         >
           <ArrowLeft className="w-4 h-4" />
-          Upload another file
+          {result.is_sample ? 'Analyze your own trades' : 'Upload another file'}
         </button>
+
+        {result.is_sample && (
+          <p className="bg-blue-500/10 border border-blue-500/20 text-blue-300 text-sm rounded-xl px-4 py-3 mb-6">
+            This is a sample report. The trades are made up, using real 2024 closing prices.
+          </p>
+        )}
 
         {/* Header */}
         <div className="mb-8">
@@ -53,10 +61,17 @@ export default function TradeReport({ result, onBack, isPro = false, onUpgrade, 
           </p>
         </div>
 
+        <DataQualityNotice
+          unmatchedSells={unmatchedSells}
+          unmatchedSellCount={unmatchedSellCount}
+          duplicates={duplicates}
+          duplicateCount={duplicateCount}
+        />
+
         {/* Summary Stats */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6 mb-6">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6">
-            <StatCard label="Trades Analyzed" value={numTrades} />
+            <StatCard label="Closed Trades" value={numClosed} />
             <StatCard label="Period" value={periodText} />
             <StatCard
               label="Gross Return"
@@ -117,7 +132,8 @@ export default function TradeReport({ result, onBack, isPro = false, onUpgrade, 
           significance={significance}
         />
 
-        {!isPro && !upgradeDismissed && (
+        {/* Hidden until billing exists: only shown when a parent passes onUpgrade */}
+        {onUpgrade && !isPro && !upgradeDismissed && (
           <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-8">
             <div className="flex items-center gap-2 mb-2">
               <Crown className="w-5 h-5 text-yellow-400" />
@@ -154,7 +170,7 @@ export default function TradeReport({ result, onBack, isPro = false, onUpgrade, 
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                onClick={() => onUpgrade?.()}
+                onClick={() => onUpgrade()}
                 className="px-6 py-3 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-colors text-sm"
               >
                 Upgrade Now
