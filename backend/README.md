@@ -8,8 +8,8 @@ This backend is designed to be deployed on Render.com.
 
 ### Render Configuration:
 - **Build Command**: `./build.sh`
-- **Start Command**: `python app.py`
-- **Environment**: Python 3.9+
+- **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120` (one worker, because the monthly rate limit is kept in memory)
+- **Environment**: Python 3.11.9, pinned in `.python-version`, `runtime.txt`, and `render.yaml`
 
 ## API Endpoints
 

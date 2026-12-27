@@ -18,4 +18,4 @@ COPY backend/ ./
 EXPOSE 10000
 
 # Run the application
-CMD ["python", "app.py"]
+CMD gunicorn app:app --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 120
