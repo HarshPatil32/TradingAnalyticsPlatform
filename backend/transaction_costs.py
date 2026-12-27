@@ -56,8 +56,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_COMMISSION_PER_TRADE: float = (
     0.00  # Commission in USD per trade leg — $0 for commission-free brokers (Robinhood, Webull, etc.)
 )
-DEFAULT_SLIPPAGE_PCT: float = 0.008  # 0.8% per fill (round-trip = ×2)
-DEFAULT_SPREAD_PCT: float = 0.002  # 0.2% round-trip
+DEFAULT_SLIPPAGE_PCT: float = 0.0005  # 0.05% per fill, typical for large-cap stocks
+DEFAULT_SPREAD_PCT: float = 0.002  # 0.2% per round trip (half on each leg)
 DEFAULT_SHORT_TERM_TAX_RATE: float = 0.37  # Federal max short-term CGT
 DEFAULT_LONG_TERM_TAX_RATE: float = 0.20  # Federal long-term CGT
 SHORT_TERM_HOLD_DAYS: int = 365  # < 1 year → short-term treatment
@@ -401,14 +401,17 @@ def calculate_bid_ask_spread(
     preset: str | None = None,
 ) -> dict:
     """
-    Calculate round-trip bid-ask spread costs for each trade leg.
+    Calculate bid-ask spread costs, charging the spread once per round trip.
+
+    Each BUY or SELL leg crosses half the spread, so it is charged spread_pct / 2.
+    Summary input has one synthetic entry per round trip, charged the full spread_pct.
 
     Returns a dict with total and per-trade breakdown. Each entry in per_trade_breakdown includes:
       - symbol
       - action
       - trade_value
       - round_trip_spread_usd (cost for this leg)
-      - spread_rate (the spread_pct used)
+      - spread_rate (the round-trip spread_pct used)
     """
     if preset and preset in _SPREAD_PRESETS:
         spread_pct = _SPREAD_PRESETS[preset]
@@ -428,10 +431,11 @@ def calculate_bid_ask_spread(
             "per_trade_breakdown": [],
         }
 
+    rate_per_entry = spread_pct if is_summary else spread_pct / 2
     per_trade_breakdown = []
     for nt in normalised:
         tv = nt.trade_value
-        round_trip_spread_usd = round(tv * spread_pct, 4) if tv > 0 else 0.0
+        round_trip_spread_usd = round(tv * rate_per_entry, 4) if tv > 0 else 0.0
         per_trade_breakdown.append(
             {
                 "symbol": nt.symbol,
