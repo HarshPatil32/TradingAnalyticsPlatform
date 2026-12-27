@@ -26,6 +26,8 @@ import math
 import random
 from typing import Sequence
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -35,6 +37,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_ALPHA: float = 0.05  # significance level (two-tailed)
 DEFAULT_MIN_TRADES: int = 30  # minimum trade count for reliable inference
 DEFAULT_BOOTSTRAP_ITERS: int = 10_000
+# Resampled values held in memory at once (1M floats is about 8 MB)
+_BOOTSTRAP_BATCH_CELLS: int = 1_000_000
 DEFAULT_CI_LEVEL: float = 0.95
 
 
@@ -311,11 +315,16 @@ def bootstrap_confidence_interval(
             "interpretation": "Insufficient data for bootstrap CI (need at least 2 trades).",
         }
 
-    rng = random.Random(seed)
+    # Resample with NumPy in batches: a pure-Python loop here took over two minutes
+    # on the hosted server for a 5,000-trade upload. Batching keeps memory flat.
+    rng = np.random.default_rng(seed)
+    values = np.asarray(pnl_list, dtype=float)
+    batch_size = max(1, _BOOTSTRAP_BATCH_CELLS // n)
     boot_means: list[float] = []
-    for _ in range(n_iterations):
-        sample = [rng.choice(pnl_list) for _ in range(n)]
-        boot_means.append(_mean(sample))
+    for start in range(0, n_iterations, batch_size):
+        rows = min(batch_size, n_iterations - start)
+        samples = values[rng.integers(0, n, size=(rows, n), dtype=np.int32)]
+        boot_means.extend(samples.mean(axis=1).tolist())
 
     alpha = 1.0 - ci_level
     lower_pct = (alpha / 2.0) * 100.0
