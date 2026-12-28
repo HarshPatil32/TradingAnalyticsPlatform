@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 
 FREE_TIER_TRADE_LIMIT = 100
 
+# Most trade rows accepted per upload, sized so the free Render instance can finish
+# well inside the frontend's 60s timeout.
+MAX_TRADE_ROWS = 20_000
+
 
 class FreeTierLimitExceeded(ValueError):
     """Raised when the free tier trade limit is exceeded."""
@@ -306,9 +310,7 @@ def _normalize_robinhood(csv_data: str) -> str:
     M/D/YYYY to YYYY-MM-DD, and strips currency symbols from prices.
     """
     reader = csv.DictReader(io.StringIO(csv_data))
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(["date", "symbol", "action", "price", "shares"])
+    rows: list[list[str]] = []
     for row in reader:
         trans_code = (row.get("Trans Code") or "").strip()
         if trans_code.upper() not in _ROBINHOOD_TRADE_CODES:
@@ -322,7 +324,17 @@ def _normalize_robinhood(csv_data: str) -> str:
         # Strip leading "$" and commas (e.g. "$1,234.56" -> "1234.56")
         raw_price = (row.get("Price") or "").strip().lstrip("$").replace(",", "")
         shares = (row.get("Quantity") or "").strip()
-        writer.writerow([date_val, symbol, action, raw_price, shares])
+        rows.append([date_val, symbol, action, raw_price, shares])
+
+    # Robinhood lists the newest activity first. Reverse the whole file, rather than
+    # only sorting by date, so same-day round trips also end up in the order they happened.
+    if rows and rows[0][0] >= rows[-1][0]:
+        rows.reverse()
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["date", "symbol", "action", "price", "shares"])
+    writer.writerows(rows)
     return out.getvalue()
 
 
@@ -402,6 +414,12 @@ def parse_detailed(csv_data: str, is_free_tier: bool = True) -> list[dict]:
         if is_free_tier and len(trades) >= FREE_TIER_TRADE_LIMIT:
             raise FreeTierLimitExceeded(
                 f"Trade count exceeds the free tier limit of {FREE_TIER_TRADE_LIMIT}"
+            )
+
+        if len(trades) >= MAX_TRADE_ROWS:
+            raise ValueError(
+                f"Your file has more than {MAX_TRADE_ROWS:,} trades, which is the most "
+                "we can analyze at once. Please split it into shorter date ranges."
             )
 
         raw_row = _strip_row(raw_row)
@@ -536,6 +554,26 @@ def parse_summary(csv_data: str) -> dict:
     }
 
 
+def sort_trades_chronologically(trades: list[dict]) -> list[dict]:
+    """Return trades oldest first, so FIFO pairing sees each BUY before its SELL.
+
+    Dates carry no time of day, so rows within a day keep their file order. A file
+    listed newest first is reversed before sorting, which keeps its same-day rows
+    in the order they happened too.
+    """
+    ordered = list(trades)
+    if ordered and ordered[0]["date"] > ordered[-1]["date"]:
+        ordered.reverse()
+    return sorted(ordered, key=lambda trade: trade["date"])
+
+
+def _format_number(value: object) -> str:
+    """Format a price or share count without trailing zeros (10.0 -> "10")."""
+    if isinstance(value, (int, float)):
+        return f"{value:,.4f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
 def validate_trades(trades: list[dict]) -> list[dict]:
     """Check trades for pairing errors and duplicates; return a list of warning dicts.
 
@@ -544,24 +582,27 @@ def validate_trades(trades: list[dict]) -> list[dict]:
     """
     warnings: list[dict] = []
 
-    # Detect duplicate rows: same date + symbol + action (normalized)
+    # Detect duplicate rows: every field matches. Same-day fills of one order usually
+    # differ in price or share count, so they are not treated as duplicates.
     seen: dict[tuple, int] = {}
     for trade in trades:
         action = _normalize_action(trade.get("action"))
         symbol = str(trade.get("symbol") or "").strip().upper()
         date = str(trade.get("date") or "").strip()
-        key = (date, symbol, action)
+        key = (date, symbol, action, trade.get("price"), trade.get("shares"))
         seen[key] = seen.get(key, 0) + 1
 
     for key, count in seen.items():
         if count > 1:
-            date, symbol, action = key
+            date, symbol, action, price, shares = key
             warnings.append(
                 {
                     "type": "duplicate",
                     "level": "warning",
                     "message": (
-                        f"Duplicate trade: {action} {symbol} on {date} appears {count} times"
+                        f"Possible duplicate: {action} {_format_number(shares)} {symbol} "
+                        f"at {_format_number(price)} "
+                        f"on {date} appears {count} times"
                     ),
                 }
             )
@@ -737,6 +778,29 @@ def calculate_pnl(trades: list[dict]) -> dict:
         "avg_holding_days_winners": avg_holding_days_winners,
         "avg_holding_days_losers": avg_holding_days_losers,
     }
+
+
+def _closed_trade_legs(trade_pnl: list[dict]) -> list[dict]:
+    """Return the BUY and SELL leg of every closed trade.
+
+    Costs are charged on these legs only. Return percentages are measured against the
+    capital in closed trades, so open buys and unmatched sells must not add to them.
+    """
+    legs: list[dict] = []
+    for t in trade_pnl:
+        common = {"symbol": t["symbol"], "shares": t["shares"]}
+        legs.append(
+            {**common, "action": "BUY", "date": t["buy_date"], "price": t["buy_price"]}
+        )
+        legs.append(
+            {
+                **common,
+                "action": "SELL",
+                "date": t["sell_date"],
+                "price": t["sell_price"],
+            }
+        )
+    return legs
 
 
 # Minimum winners and losers required before flagging the disposition effect
@@ -983,6 +1047,20 @@ def analyze_uploaded_trades(
     trades = (
         parse_detailed(clean, is_free_tier=False) or []
     )  # TODO: re-enable for production
+    if not trades:
+        return {
+            "error": (
+                "Your file has column headers but no buy or sell trades. "
+                "Please upload a CSV with at least one trade."
+            ),
+            "format": fmt,
+            "trades": [],
+            "warnings": [],
+            "notices": [],
+            "pnl": {},
+            "significance": None,
+        }
+    trades = sort_trades_chronologically(trades)
     all_issues = validate_trades(trades) or []
     WARNING_LEVELS = {"warning", "error"}
     INFO_LEVELS = {"info"}
@@ -990,20 +1068,17 @@ def analyze_uploaded_trades(
         i for i in all_issues if i.get("level", "warning") in WARNING_LEVELS
     )
     notices = [i for i in all_issues if i.get("level") in INFO_LEVELS]
-    pnl = calculate_pnl(trades) if trades else {}
+    pnl = calculate_pnl(trades)
     num_closed = len(pnl.get("trade_pnl", []))
     sufficiency_warning = check_trade_count_sufficiency(num_closed)
     if sufficiency_warning:
         warnings.append(sufficiency_warning)
-    commissions = (
-        calculate_commissions(trades, commission_per_trade=commission_per_trade)
-        if trades
-        else {}
+    closed_legs = _closed_trade_legs(pnl["trade_pnl"])
+    commissions = calculate_commissions(
+        closed_legs, commission_per_trade=commission_per_trade
     )
-    slippage = calculate_slippage(trades, slippage_pct=slippage_pct) if trades else {}
-    bid_ask_spread = (
-        calculate_bid_ask_spread(trades, spread_pct=spread_pct) if trades else {}
-    )
+    slippage = calculate_slippage(closed_legs, slippage_pct=slippage_pct)
+    bid_ask_spread = calculate_bid_ask_spread(closed_legs, spread_pct=spread_pct)
     pnl_values = [t["pnl"] for t in pnl.get("trade_pnl", [])]
     significance = run_significance_tests(pnl_values) if pnl_values else None
     disposition_warning = check_disposition_effect(pnl)
@@ -1037,3 +1112,41 @@ def analyze_uploaded_trades(
         "spy_benchmark": spy_benchmark,
         "qqq_benchmark": qqq_benchmark,
     }
+
+
+# Individual warnings or notices of one type sent to the browser; counts stay exact
+MAX_ISSUES_PER_TYPE = 50
+
+
+def build_api_response(result: dict) -> dict:
+    """Return the analysis without the bulky fields the report never shows.
+
+    Drops the raw trades and per-leg cost breakdowns, and caps repeated warnings and
+    notices. num_trades and issue_counts keep the true totals.
+    """
+    if result.get("format") != "detailed" or result.get("error"):
+        return result
+
+    issue_counts: dict[str, int] = {}
+
+    def _cap(issues: list[dict]) -> list[dict]:
+        kept = []
+        for issue in issues:
+            issue_type = issue.get("type", "")
+            issue_counts[issue_type] = issue_counts.get(issue_type, 0) + 1
+            if issue_counts[issue_type] <= MAX_ISSUES_PER_TYPE:
+                kept.append(issue)
+        return kept
+
+    slim = {key: value for key, value in result.items() if key != "trades"}
+    slim["num_trades"] = len(result["trades"])
+    slim["warnings"] = _cap(result["warnings"])
+    slim["notices"] = _cap(result["notices"])
+    slim["issue_counts"] = issue_counts
+    for cost in ("slippage", "bid_ask_spread"):
+        slim[cost] = {
+            key: value
+            for key, value in result[cost].items()
+            if key != "per_trade_breakdown"
+        }
+    return slim

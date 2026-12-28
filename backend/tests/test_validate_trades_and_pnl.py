@@ -22,22 +22,22 @@ class TestValidateTrades:
     def test_duplicate_case_insensitive(self):
         # Should detect duplicate even if action/symbol case differs
         trade1 = _trade("2024-01-01", "aapl", "buy", 100.0, 10)
-        trade2 = _trade("2024-01-01", "AAPL", "BUY", 105.0, 5)
+        trade2 = _trade("2024-01-01", "AAPL", "BUY", 100.0, 10)
         warnings = validate_trades([trade1, trade2])
         assert any(w["type"] == "duplicate" for w in warnings)
 
     def test_duplicate_symbol_whitespace(self):
         # Should detect duplicate even if symbol has extra whitespace
         trade1 = _trade("2024-01-01", "AAPL ", "BUY", 100.0, 10)
-        trade2 = _trade("2024-01-01", "AAPL", "BUY", 105.0, 5)
+        trade2 = _trade("2024-01-01", "AAPL", "BUY", 100.0, 10)
         warnings = validate_trades([trade1, trade2])
         assert any(w["type"] == "duplicate" for w in warnings)
 
     def test_multiple_duplicates_only_one_warning(self):
         # Three identical trades should produce one warning with count=3
         trade1 = _trade("2024-01-01", "AAPL", "BUY", 100.0, 10)
-        trade2 = _trade("2024-01-01", "AAPL", "BUY", 105.0, 5)
-        trade3 = _trade("2024-01-01", "AAPL", "BUY", 110.0, 2)
+        trade2 = _trade("2024-01-01", "AAPL", "BUY", 100.0, 10)
+        trade3 = _trade("2024-01-01", "AAPL", "BUY", 100.0, 10)
         warnings = [
             w
             for w in validate_trades([trade1, trade2, trade3])
@@ -45,6 +45,15 @@ class TestValidateTrades:
         ]
         assert len(warnings) == 1
         assert "appears 3 times" in warnings[0]["message"]
+
+    def test_same_day_fills_are_not_duplicates(self):
+        # One order filled in pieces: same day and symbol, different price or size
+        fills = [
+            _trade("2024-01-01", "AAPL", "BUY", 100.0, 10),
+            _trade("2024-01-01", "AAPL", "BUY", 100.05, 10),
+            _trade("2024-01-01", "AAPL", "BUY", 100.0, 4),
+        ]
+        assert not any(w["type"] == "duplicate" for w in validate_trades(fills))
 
     def test_sell_lowercase_action_flagged(self):
         trades = [

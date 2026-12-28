@@ -1,5 +1,5 @@
 // Waterfall display: gross return → after costs → after tax
-import { fmtPct } from './tradeReportHelpers'
+import { fmtCost, fmtPct } from './tradeReportHelpers'
 
 // Cost props (commissionsPct, slippagePct, spreadPct, taxPct) are negative percentages
 // as returned by computeMetrics — they represent deductions from gross return.
@@ -34,6 +34,7 @@ export default function CostBreakdown({
     isNaN(val) ? 0 : Math.min((Math.abs(val) / maxAbs) * 100, 100)
   const barColor = (val) => (val >= 0 ? 'bg-green-500' : 'bg-red-500')
   const textColor = (val) => (val >= 0 ? 'text-green-400' : 'text-red-400')
+  const deductionColor = (val) => (val < 0 ? 'text-red-400' : 'text-zinc-500')
 
   return (
     <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-6 mb-6">
@@ -45,8 +46,8 @@ export default function CostBreakdown({
               <div className="flex items-center gap-2 py-2 pl-2">
                 <span className="text-zinc-600 text-xs">▼</span>
                 <span className="text-zinc-500 text-xs">{step.deductionBefore.label}</span>
-                <span className={`text-xs font-medium ml-auto ${textColor(step.deductionBefore.value)}`}>
-                  {fmtPct(step.deductionBefore.value)}
+                <span className={`text-xs font-medium ml-auto ${deductionColor(step.deductionBefore.value)}`}>
+                  {fmtCost(step.deductionBefore.value)}
                 </span>
               </div>
             )}

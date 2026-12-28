@@ -78,7 +78,7 @@ describe('BehavioralFlags', () => {
       />
     )
     expect(
-      screen.getByText(/Trading costs ate \+1\.0% of your returns/)
+      screen.getByText(/Trading costs ate 1\.0% of your returns/)
     ).toBeInTheDocument()
     expect(screen.getByText('Commissions & Fees')).toBeInTheDocument()
   })

@@ -1,84 +1,100 @@
-// Heartbeat service to keep the backend alive on Render's free tier
+// Heartbeat service: wakes the backend on Render's free tier, keeps it alive, and
+// tells the UI whether it is ready to take an upload
 import axios from 'axios';
+
+// A cold start takes 40s or more, so one ping has to be allowed to wait that long
+export const PING_TIMEOUT_MS = 60 * 1000;
+export const RETRY_DELAY_MS = 3 * 1000;
+// After failing for this long, stop blocking the UI on the backend
+export const MAX_WAKE_MS = 90 * 1000;
 
 class HeartbeatService {
   constructor(apiUrl = null) {
     this.apiUrl = apiUrl;
     this.intervalId = null;
+    this.retryId = null;
     this.isRunning = false;
     this.heartbeatInterval = 4 * 60 * 1000; // 4 minutes in milliseconds
+    // 'idle' (not started) | 'waking' (no answer yet) | 'ready' | 'unreachable'
+    this.status = 'idle';
+    this.wakingSince = null;
+    this.listeners = new Set();
   }
 
   // Method to set or update the API URL
   setApiUrl(apiUrl) {
     this.apiUrl = apiUrl;
-    console.log(`Heartbeat service API URL set to: ${apiUrl}`);
+  }
+
+  // Arrow functions so they can be passed straight to useSyncExternalStore
+  subscribe = (listener) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = () => this.status;
+
+  setStatus(status) {
+    if (status === this.status) return;
+    this.status = status;
+    this.listeners.forEach((listener) => listener());
   }
 
   async sendHeartbeat() {
-    if (!this.apiUrl) {
-      console.warn('Heartbeat skipped: API URL not set');
-      return false;
-    }
+    if (!this.apiUrl) return false;
 
     try {
-      console.log(`Sending heartbeat to backend: ${this.apiUrl}/heartbeat`);
       const response = await axios.get(`${this.apiUrl}/heartbeat`, {
-        timeout: 10000, // 10 second timeout
+        timeout: PING_TIMEOUT_MS,
         headers: {
           'Accept': 'application/json',
         }
       });
-
-      if (response.status === 200) {
-        const data = response.data;
-        console.log('Heartbeat successful:', data.timestamp);
-        return true;
-      } else {
-        console.warn('Heartbeat failed with status:', response.status);
-        return false;
-      }
-    } catch (error) {
-      console.error('Heartbeat error:', error.message);
+      return response.status === 200;
+    } catch {
       return false;
     }
   }
 
-  start() {
-    if (this.isRunning) {
-      console.log('Heartbeat service is already running');
+  // Ping, then retry every few seconds until the backend answers or MAX_WAKE_MS passes
+  async ping() {
+    const ok = await this.sendHeartbeat();
+    if (!this.isRunning) return;
+
+    if (ok) {
+      this.wakingSince = null;
+      this.setStatus('ready');
       return;
     }
 
-    console.log('Starting heartbeat service...');
+    this.wakingSince ??= Date.now();
+    if (Date.now() - this.wakingSince >= MAX_WAKE_MS) {
+      this.setStatus('unreachable');
+      return;
+    }
+    this.setStatus('waking');
+    clearTimeout(this.retryId);
+    this.retryId = setTimeout(() => this.ping(), RETRY_DELAY_MS);
+  }
+
+  start() {
+    if (this.isRunning) return;
     this.isRunning = true;
+    this.wakingSince = Date.now();
+    this.setStatus('waking');
 
-    // Send initial heartbeat
-    this.sendHeartbeat();
-
-    // Set up interval for regular heartbeats
-    this.intervalId = setInterval(() => {
-      this.sendHeartbeat();
-    }, this.heartbeatInterval);
-
-    console.log(`Heartbeat service started - will ping every ${this.heartbeatInterval / 60000} minutes`);
+    this.ping();
+    this.intervalId = setInterval(() => this.ping(), this.heartbeatInterval);
   }
 
   stop() {
-    if (!this.isRunning) {
-      console.log('Heartbeat service is not running');
-      return;
-    }
-
-    console.log('Stopping heartbeat service...');
+    if (!this.isRunning) return;
     this.isRunning = false;
-
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = null;
-    }
-
-    console.log('Heartbeat service stopped');
+    clearInterval(this.intervalId);
+    clearTimeout(this.retryId);
+    this.intervalId = null;
+    this.retryId = null;
+    this.setStatus('idle');
   }
 
   getStatus() {

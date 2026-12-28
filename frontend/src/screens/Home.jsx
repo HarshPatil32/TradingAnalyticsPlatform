@@ -7,7 +7,7 @@ const pillars = [
   { title: 'Plain English', description: 'No finance background needed' },
 ]
 
-export default function Home({ onAnalyze }) {
+export default function Home({ onAnalyze, onTrySample }) {
   return (
     <div className="min-h-screen bg-[#0a0a0a] flex flex-col items-center justify-center px-4 text-center">
       <div className="flex flex-col items-center gap-6 mb-16">
@@ -24,13 +24,23 @@ export default function Home({ onAnalyze }) {
           </p>
         </div>
 
-        <button
-          onClick={onAnalyze}
-          disabled={!onAnalyze}
-          className="mt-2 px-8 py-4 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-colors duration-150 text-base disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          Analyze My Trades
-        </button>
+        <div className="mt-2 flex flex-col sm:flex-row gap-3">
+          <button
+            onClick={onAnalyze}
+            disabled={!onAnalyze}
+            className="px-8 py-4 bg-white text-black font-semibold rounded-xl hover:bg-zinc-100 transition-colors duration-150 text-base disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            Analyze My Trades
+          </button>
+          {onTrySample && (
+            <button
+              onClick={onTrySample}
+              className="px-8 py-4 bg-zinc-800 text-white font-semibold rounded-xl border border-zinc-700 hover:bg-zinc-700 transition-colors duration-150 text-base"
+            >
+              Try Sample Data
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-8 sm:gap-12">

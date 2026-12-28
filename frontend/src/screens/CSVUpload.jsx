@@ -1,8 +1,9 @@
 // Upload screen: drag-and-drop or file picker plus paste, then calls /analyze-trades
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { UploadCloud, FileText, ChevronDown, Download, Loader2 } from 'lucide-react'
 import axios from 'axios'
 import { API_URL } from '../config'
+import heartbeatService from '../services/heartbeat'
 import { FORMAT_EXAMPLE, BROKER_STEPS, COLUMNS, validateFile } from './CSVUpload.constants'
 
 export function ResultsPanel({ result }) {
@@ -44,8 +45,8 @@ export function ResultsPanel({ result }) {
             </p>
           </div>
         </div>
-        {result.trades?.length > 0 && (
-          <p className="text-zinc-400 text-sm">{result.trades.length} trades analysed.</p>
+        {result.num_trades > 0 && (
+          <p className="text-zinc-400 text-sm">{result.num_trades} trades analysed.</p>
         )}
         {feedbackSection}
       </div>
@@ -99,7 +100,49 @@ export function ResultsPanel({ result }) {
   )
 }
 
-export default function CSVUpload({ onResult }) {
+const RETRY_DELAY_MS = 3000
+
+// True when the server never handled the upload, as when it is still starting up.
+// Timeouts are left out: the server may still be working, and every upload it
+// receives counts toward the monthly limit.
+function isRetryable(err) {
+  if (err.response) return [502, 503, 504].includes(err.response.status)
+  return err.code === 'ERR_NETWORK'
+}
+
+async function postTrades(formData) {
+  const send = () =>
+    axios.post(`${API_URL}/analyze-trades`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+    })
+  try {
+    return await send()
+  } catch (err) {
+    if (!isRetryable(err)) throw err
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+    return send()
+  }
+}
+
+// Whether the backend is still waking up, and whether that has lasted long enough to
+// be worth a message (a warm server answers in well under a second).
+function useBackendWaking() {
+  const status = useSyncExternalStore(heartbeatService.subscribe, heartbeatService.getSnapshot)
+  const isWaking = status === 'waking'
+  const [isSlow, setIsSlow] = useState(false)
+  useEffect(() => {
+    if (!isWaking) return undefined
+    const id = setTimeout(() => setIsSlow(true), 1500)
+    return () => {
+      clearTimeout(id)
+      setIsSlow(false)
+    }
+  }, [isWaking])
+  return { isWaking, showMessage: isWaking && isSlow }
+}
+
+export default function CSVUpload({ onResult, onTrySample }) {
   const [file, setFile] = useState(null)
   const [pastedText, setPastedText] = useState('')
   const [isDragging, setIsDragging] = useState(false)
@@ -107,6 +150,7 @@ export default function CSVUpload({ onResult }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const { isWaking, showMessage: showWakingMessage } = useBackendWaking()
   const inputRef = useRef(null)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -173,11 +217,7 @@ export default function CSVUpload({ onResult }) {
     const formData = new FormData()
     formData.append('file', uploadFile)
     try {
-      const { data } = await axios.post(`${API_URL}/analyze-trades`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-        timeout: 60000,
-      })
-      console.log('analyze-trades response received', data)
+      const { data } = await postTrades(formData)
       if (!mountedRef.current) return
       setFile(null)
       setPastedText('')
@@ -255,9 +295,16 @@ export default function CSVUpload({ onResult }) {
 
             {error && <p className="text-red-400 text-sm">{error}</p>}
 
+            {showWakingMessage && (
+              <p role="status" className="flex items-center gap-2 text-yellow-400 text-sm">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                Waking up the server. It runs on free hosting, so this can take up to a minute.
+              </p>
+            )}
+
             <button
               onClick={handleAnalyze}
-              disabled={loading || !hasInput}
+              disabled={loading || isWaking || !hasInput}
               aria-label={loading ? 'Analyzing trades, please wait' : 'Analyze Trades'}
               className="w-full py-3 rounded-xl bg-zinc-700 hover:bg-zinc-600 text-white font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -268,6 +315,16 @@ export default function CSVUpload({ onResult }) {
                 </span>
               ) : 'Analyze Trades'}
             </button>
+
+            {onTrySample && (
+              <button
+                type="button"
+                onClick={onTrySample}
+                className="text-zinc-400 text-sm hover:text-white transition-colors self-center"
+              >
+                No CSV handy? See a sample report
+              </button>
+            )}
           </div>
 
           {/* Format info panel */}
@@ -276,7 +333,7 @@ export default function CSVUpload({ onResult }) {
               <FileText className="w-5 h-5 text-zinc-400" />
               <h2 className="text-white font-semibold">Required CSV Format</h2>
             </div>
-            <pre className="bg-zinc-800 rounded-lg px-4 py-3 text-sm text-zinc-300 whitespace-pre overflow-x-auto font-mono">
+            <pre className="bg-zinc-800 rounded-lg px-4 py-3 text-[11px] sm:text-sm text-zinc-300 whitespace-pre overflow-x-auto font-mono">
               {FORMAT_EXAMPLE}
             </pre>
             <a

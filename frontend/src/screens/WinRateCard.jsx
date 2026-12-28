@@ -1,4 +1,4 @@
-import { FlagIcon, fmtRate } from './tradeReportHelpers'
+import { FlagIcon, fmtRate, pluralize } from './tradeReportHelpers'
 
 const MIN_TRADES_FOR_SUFFICIENCY = 30
 const GOOD_WIN_RATE_THRESHOLD = 55
@@ -13,7 +13,7 @@ export function deriveWinRateVerdict({ winRate, numClosed, lowSampleWarning, sig
       pillClass: 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20',
       explanation:
         numClosed < MIN_TRADES_FOR_SUFFICIENCY
-          ? `Only ${numClosed} closed trades — at least ${MIN_TRADES_FOR_SUFFICIENCY} are recommended before drawing conclusions.`
+          ? `Only ${pluralize(numClosed, 'closed trade')} — at least ${MIN_TRADES_FOR_SUFFICIENCY} are recommended before drawing conclusions.`
           : `With ${numClosed} closed trades, this sample is still too small to judge whether your win rate reflects skill or luck.`,
     }
   }

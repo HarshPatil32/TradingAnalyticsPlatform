@@ -52,11 +52,11 @@ def _no_trading_costs():
 # Trade legs + values: 1000+1300+1000+900+1200+1600 = 7000
 # gross_profit = 300 - 100 + 400 = $600  →  gross_return = 6.0%
 # commissions = $0 (commission-free default)
-# slippage    = 7000×0.008 = $56
-# spread      = 7000×0.002 = $14
-# total_trading_costs=$70
+# slippage    = 7000×0.0005 = $3.50
+# spread      = 7000×0.002/2 = $7 (half the round-trip spread per leg)
+# total_trading_costs=$10.50
 # tax (offset_losses=True): short_net=200×0.37=$74, long_net=400×0.20=$80 → $154
-# total_all_costs=$224
+# total_all_costs=$164.50
 MIXED_TRADES = [
     {"date": BUY_DATE, "symbol": "AAPL", "action": "BUY", "price": 100.0, "shares": 10},
     {
@@ -257,16 +257,16 @@ class TestAdjustedReturnMath:
         assert adj["after_costs_and_tax_pct"] == pytest.approx(4.46, rel=1e-3)
 
     def test_exact_after_all_costs_return_default_config(self):
-        # commissions=$0, slippage=7000×0.008=$56, spread=7000×0.002=$14 → trading_costs=$70 (0.70%)
+        # commissions=$0, slippage=7000×0.0005=$3.50, spread=7000×0.002/2=$7 → trading_costs=$10.50 (0.105%)
         # tax (offset_losses): short_net=200×0.37=$74, long_net=400×0.20=$80 → tax=$154
-        # total_all_costs=$224 (2.24%), after_costs_pct=5.30%, after_costs_and_tax_pct=3.76%
+        # total_all_costs=$164.50 (1.645%), after_costs_pct=5.895%, after_costs_and_tax_pct=4.355%
         result = calculate_real_costs(MIXED_TRADES, ACCOUNT_SIZE, offset_losses=True)
         adj = result["adjusted_returns"]
         cs = result["cost_summary"]
-        assert cs["total_trading_costs_usd"] == pytest.approx(70.0, rel=1e-3)
-        assert cs["total_all_costs_usd"] == pytest.approx(224.0, rel=1e-3)
-        assert adj["after_costs_pct"] == pytest.approx(5.30, rel=1e-3)
-        assert adj["after_costs_and_tax_pct"] == pytest.approx(3.76, rel=1e-3)
+        assert cs["total_trading_costs_usd"] == pytest.approx(10.5, rel=1e-3)
+        assert cs["total_all_costs_usd"] == pytest.approx(164.5, rel=1e-3)
+        assert adj["after_costs_pct"] == pytest.approx(5.895, rel=1e-3)
+        assert adj["after_costs_and_tax_pct"] == pytest.approx(4.355, rel=1e-3)
 
 
 # Cost summary integrity
@@ -470,8 +470,8 @@ class TestSlippagePerTradeBreakdown:
         entry = result["per_trade_breakdown"][0]
         # trade_value is always abs(price * shares)
         assert entry["trade_value"] == pytest.approx(1000.0)
-        assert entry["slippage_usd"] == pytest.approx(8.0)  # 1000 * 0.008 default
-        assert entry["market_impact_pct"] == pytest.approx(0.8)
+        assert entry["slippage_usd"] == pytest.approx(0.5)  # 1000 * 0.0005 default
+        assert entry["market_impact_pct"] == pytest.approx(0.05)
 
     def test_zero_trade_value_results_in_zero_slippage_and_pct(self):
         trades = [
@@ -534,8 +534,8 @@ class TestSpreadPerTradeBreakdown:
             "spread_rate",
         }
 
-    def test_round_trip_spread_usd_is_trade_value_times_rate(self):
-        # AAPL BUY: 10 shares × $100 = $1000 trade value; 0.2% → $2.00
+    def test_each_leg_is_charged_half_the_round_trip_spread(self):
+        # AAPL BUY: 10 shares × $100 = $1000 trade value; half of 0.2% → $1.00
         result = calculate_bid_ask_spread(MIXED_TRADES, spread_pct=0.002)
         aapl_buy = next(
             e
@@ -543,7 +543,7 @@ class TestSpreadPerTradeBreakdown:
             if e["symbol"] == "AAPL" and e["action"] == "BUY"
         )
         assert aapl_buy["trade_value"] == pytest.approx(1000.0)
-        assert aapl_buy["round_trip_spread_usd"] == pytest.approx(2.0)
+        assert aapl_buy["round_trip_spread_usd"] == pytest.approx(1.0)
 
     def test_spread_rate_is_spread_pct(self):
         rate = 0.002
@@ -654,7 +654,7 @@ class TestSpreadPerTradeBreakdown:
         assert len(result["per_trade_breakdown"]) == 1
         entry = result["per_trade_breakdown"][0]
         assert entry["trade_value"] == pytest.approx(100.0)
-        assert entry["round_trip_spread_usd"] == pytest.approx(0.2)
+        assert entry["round_trip_spread_usd"] == pytest.approx(0.1)
         assert entry["spread_rate"] == pytest.approx(0.002)
 
     def test_spread_included_in_analyze_uploaded_trades(self):

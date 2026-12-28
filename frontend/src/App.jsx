@@ -24,7 +24,7 @@ function MainLayout() {
 }
 
 // Reads result from router location state (fresh upload) or sessionStorage (page refresh)
-function TradeReportRoute({ onBack, onUpgrade }) {
+function TradeReportRoute({ onBack }) {
   const { state } = useLocation()
   const result = state?.result ?? (() => {
     try { return JSON.parse(sessionStorage.getItem('tradeReport')) ?? null } catch { return null }
@@ -36,7 +36,6 @@ function TradeReportRoute({ onBack, onUpgrade }) {
       result={result}
       onBack={onBack}
       isPro={false}
-      onUpgrade={onUpgrade}
     />
   )
 }
@@ -54,21 +53,21 @@ function AppRoutes() {
     navigate('/report', { state: { result: data } })
   }
 
+  // The sample report is a saved API response, so it works while the backend is asleep
+  // and doesn't use up the visitor's monthly analyses.
+  async function handleTrySample() {
+    const { default: sample } = await import('./data/sampleReport.json')
+    handleResult(sample)
+  }
+
   return (
     <Routes>
-      <Route path="/" element={<Home onAnalyze={() => navigate('/upload')} />} />
+      <Route path="/" element={<Home onAnalyze={() => navigate('/upload')} onTrySample={handleTrySample} />} />
       <Route element={<MainLayout />}>
-        <Route path="/upload" element={<CSVUpload onResult={handleResult} />} />
+        <Route path="/upload" element={<CSVUpload onResult={handleResult} onTrySample={handleTrySample} />} />
         <Route
           path="/report"
-          element={
-            <TradeReportRoute
-              onBack={() => navigate('/upload')}
-              onUpgrade={() => {
-                // Placeholder until billing is integrated.
-              }}
-            />
-          }
+          element={<TradeReportRoute onBack={() => navigate('/upload')} />}
         />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

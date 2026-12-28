@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import '@testing-library/jest-dom'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { computeMetrics, fmtDate } from './tradeReportHelpers'
+import { computeMetrics, fmtCost, fmtDate, fmtUsd } from './tradeReportHelpers'
 import TradeReport from './TradeReport'
+import sampleReport from '../data/sampleReport.json'
 
 function makeResult(overrides = {}) {
   return {
@@ -135,6 +136,49 @@ describe('computeMetrics', () => {
     }))
     expect(metrics.taxPct).toBeLessThan(0)
   })
+
+  it('taxes profit after costs, not gross profit', () => {
+    // The clean 15-trade file from the live test: $706.60 gross, $617.13 costs
+    const metrics = computeMetrics(makeResult({
+      pnl: { trade_pnl: [], total_pnl: 706.6, total_return_pct: 2.3165 },
+      slippage: { total_slippage_usd: 493.7 },
+      bid_ask_spread: { total_spread_usd: 123.43 },
+    }))
+    expect(metrics.netReturnPct).toBeCloseTo(0.21, 2) // $62.63, was shown as −0.4%
+  })
+
+  it('charges no tax when costs turn a gross profit into a loss', () => {
+    const metrics = computeMetrics(makeResult({
+      pnl: { trade_pnl: [], total_pnl: 100, total_return_pct: 10 },
+      slippage: { total_slippage_usd: 150 },
+    }))
+    expect(metrics.taxPct).toBe(0)
+    expect(metrics.netReturnPct).toBeCloseTo(-5)
+  })
+
+  it('prefers the true totals over the capped issue lists', () => {
+    const metrics = computeMetrics(makeResult({
+      warnings: [{ type: 'unmatched_sell', message: 'a' }, { type: 'duplicate', message: 'b' }],
+      notices: [{ type: 'unclosed_position' }],
+      issue_counts: { unmatched_sell: 70, duplicate: 60, unclosed_position: 80 },
+    }))
+    expect(metrics.unmatchedSellCount).toBe(70)
+    expect(metrics.duplicateCount).toBe(60)
+    expect(metrics.openCount).toBe(80)
+  })
+})
+
+describe('money and cost formatting', () => {
+  it('puts the minus sign before the dollar sign', () => {
+    expect(fmtUsd(-250)).toBe('−$250')
+    expect(fmtUsd(1234.5, 2)).toBe('$1,234.50')
+  })
+
+  it('never shows a plus sign on a zero cost', () => {
+    expect(fmtCost(-0)).toBe('0.0%')
+    expect(fmtCost(0)).toBe('0.0%')
+    expect(fmtCost(-1.6)).toBe('-1.6%')
+  })
 })
 
 describe('fmtDate', () => {
@@ -188,14 +232,49 @@ describe('TradeReport', () => {
     expect(screen.getByText(/Benchmark Comparison/i)).toBeInTheDocument()
   })
 
-  it('renders the upgrade block when isPro is false', () => {
-    render(<TradeReport result={makeResult()} onBack={vi.fn()} isPro={false} />)
+  it('hides the upgrade block until billing is wired up through onUpgrade', () => {
+    render(<TradeReport result={makeResult()} onBack={vi.fn()} />)
+    expect(screen.queryByText('Upgrade to Pro')).not.toBeInTheDocument()
+  })
+
+  it('tells the user about unmatched sells and duplicates', () => {
+    const result = makeResult({
+      warnings: [
+        { type: 'unmatched_sell', message: 'SELL for AAPL on 2024-01-09 has no preceding BUY' },
+        { type: 'duplicate', message: 'Possible duplicate: BUY 10 MSFT at 400' },
+      ],
+    })
+    render(<TradeReport result={result} onBack={vi.fn()} />)
+    expect(screen.getByText(/1 sell has no matching buy, so it was left out/)).toBeInTheDocument()
+    expect(screen.getByText(/1 trade appears more than once/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(screen.getByText(/SELL for AAPL on 2024-01-09/)).toBeInTheDocument()
+  })
+
+  it('shows no file warning for clean data', () => {
+    render(<TradeReport result={makeResult()} onBack={vi.fn()} />)
+    expect(screen.queryByText('Check your file')).not.toBeInTheDocument()
+  })
+
+  it('renders the sample report with its label and all three behavior flags', () => {
+    render(<TradeReport result={sampleReport} onBack={vi.fn()} />)
+    expect(screen.getByText(/this is a sample report/i)).toBeInTheDocument()
+    expect(screen.getByText(/You held losers .*x longer than winners/)).toBeInTheDocument()
+    expect(screen.getByText(/trading more than your edge justifies/)).toBeInTheDocument()
+    expect(screen.getByText(/of your trades are in TSLA/)).toBeInTheDocument()
+    expect(screen.queryByText(/ate \+/)).not.toBeInTheDocument()
+  })
+
+  it('renders the upgrade block when isPro is false and onUpgrade is set', () => {
+    render(
+      <TradeReport result={makeResult()} onBack={vi.fn()} isPro={false} onUpgrade={vi.fn()} />
+    )
     expect(screen.getByText('Upgrade to Pro')).toBeInTheDocument()
     expect(screen.getByText('Upgrade Now')).toBeInTheDocument()
   })
 
   it('hides the upgrade block when isPro is true', () => {
-    render(<TradeReport result={makeResult()} onBack={vi.fn()} isPro />)
+    render(<TradeReport result={makeResult()} onBack={vi.fn()} isPro onUpgrade={vi.fn()} />)
     expect(screen.queryByText('Upgrade to Pro')).not.toBeInTheDocument()
     expect(screen.queryByText('Upgrade Now')).not.toBeInTheDocument()
   })
@@ -216,6 +295,7 @@ describe('TradeReport', () => {
         result={makeResult()}
         onBack={vi.fn()}
         isPro={false}
+        onUpgrade={vi.fn()}
         onSaveResults={onSaveResults}
       />
     )

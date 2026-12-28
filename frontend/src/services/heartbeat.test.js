@@ -35,7 +35,7 @@ describe('HeartbeatService', () => {
     expect(axios.get).toHaveBeenCalledOnce();
     expect(axios.get).toHaveBeenCalledWith(
       'https://api.example.com/heartbeat',
-      expect.objectContaining({ timeout: 10000 })
+      expect.objectContaining({ timeout: 60000 })
     );
   });
 
@@ -79,6 +79,51 @@ describe('HeartbeatService', () => {
 
     // Only the single initial call; no interval calls after stop
     expect(axios.get).toHaveBeenCalledTimes(1);
+  });
+
+  describe('status', () => {
+    it('goes from waking to ready once the backend answers', async () => {
+      const service = await freshService();
+      service.setApiUrl('https://api.example.com');
+      const listener = vi.fn();
+      service.subscribe(listener);
+
+      expect(service.getSnapshot()).toBe('idle');
+      service.start();
+      expect(service.getSnapshot()).toBe('waking');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(service.getSnapshot()).toBe('ready');
+      expect(listener).toHaveBeenCalledTimes(2);
+      service.stop();
+    });
+
+    it('keeps retrying while the backend is down, then recovers', async () => {
+      axios.get.mockRejectedValueOnce(new Error('Network Error'));
+      const service = await freshService();
+      service.setApiUrl('https://api.example.com');
+
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.getSnapshot()).toBe('waking');
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(service.getSnapshot()).toBe('ready');
+      service.stop();
+    });
+
+    it('gives up after 90 seconds so the UI is not blocked forever', async () => {
+      axios.get.mockRejectedValue(new Error('Network Error'));
+      const service = await freshService();
+      service.setApiUrl('https://api.example.com');
+
+      service.start();
+      await vi.advanceTimersByTimeAsync(80 * 1000);
+      expect(service.getSnapshot()).toBe('waking');
+      await vi.advanceTimersByTimeAsync(15 * 1000);
+      expect(service.getSnapshot()).toBe('unreachable');
+      service.stop();
+    });
   });
 
   it('skips the request when no API URL is set', async () => {

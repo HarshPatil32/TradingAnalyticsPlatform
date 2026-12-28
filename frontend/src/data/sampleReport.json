@@ -1,0 +1,572 @@
+{
+  "format": "detailed",
+  "format_description": "Your file contains individual trade records (buy/sell entries). All cost and statistical calculations use your exact trade history.",
+  "warnings": [
+    {
+      "type": "disposition_effect",
+      "level": "warning",
+      "message": "You held losing trades an average of 41.57 days, but winning trades only 7.44 days. Holding losers much longer than winners is called the 'disposition effect' \u2014 a common bias where traders wait and hope a loss will turn around. Consider using stop-losses to cut losing trades earlier."
+    },
+    {
+      "type": "overtrading",
+      "level": "warning",
+      "message": "Costs (commissions + slippage + spread) total $168.53, which is 24.7% of gross profit. You made 32 closed trades at a rate of 26 trades/year. High trade frequency may be causing costs to materially drag on returns. Consider reducing trade frequency or reviewing position sizing.",
+      "cost_drag_pct": 0.2473,
+      "total_costs_usd": 168.53,
+      "num_closed_trades": 32,
+      "trades_per_year": 26.5
+    },
+    {
+      "type": "concentration_risk",
+      "level": "warning",
+      "message": "56.2% of your trades are in TSLA (36 of 64). Having more than half your trades in a single symbol increases exposure to that asset. Consider diversifying across more symbols to reduce concentration risk.",
+      "symbol": "TSLA",
+      "trade_count": 36,
+      "total_trades": 64,
+      "concentration_pct": 0.5625
+    }
+  ],
+  "notices": [],
+  "pnl": {
+    "trade_pnl": [
+      {
+        "buy_date": "2024-01-12",
+        "sell_date": "2024-01-18",
+        "symbol": "AAPL",
+        "shares": 11.0,
+        "buy_price": 185.92,
+        "sell_price": 188.63,
+        "pnl": 29.81,
+        "cumulative_pnl": 29.81
+      },
+      {
+        "buy_date": "2024-01-26",
+        "sell_date": "2024-02-06",
+        "symbol": "TSLA",
+        "shares": 8.0,
+        "buy_price": 183.25,
+        "sell_price": 185.1,
+        "pnl": 14.8,
+        "cumulative_pnl": 44.61
+      },
+      {
+        "buy_date": "2024-02-07",
+        "sell_date": "2024-02-09",
+        "symbol": "TSLA",
+        "shares": 13.0,
+        "buy_price": 187.58,
+        "sell_price": 193.57,
+        "pnl": 77.87,
+        "cumulative_pnl": 122.48
+      },
+      {
+        "buy_date": "2024-01-29",
+        "sell_date": "2024-02-23",
+        "symbol": "AMD",
+        "shares": 11.0,
+        "buy_price": 177.83,
+        "sell_price": 176.52,
+        "pnl": -14.41,
+        "cumulative_pnl": 108.07
+      },
+      {
+        "buy_date": "2024-02-13",
+        "sell_date": "2024-02-26",
+        "symbol": "TSLA",
+        "shares": 14.0,
+        "buy_price": 184.02,
+        "sell_price": 199.4,
+        "pnl": 215.32,
+        "cumulative_pnl": 323.39
+      },
+      {
+        "buy_date": "2024-02-27",
+        "sell_date": "2024-02-29",
+        "symbol": "TSLA",
+        "shares": 10.0,
+        "buy_price": 199.73,
+        "sell_price": 201.88,
+        "pnl": 21.5,
+        "cumulative_pnl": 344.89
+      },
+      {
+        "buy_date": "2024-03-08",
+        "sell_date": "2024-03-20",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 175.34,
+        "sell_price": 175.66,
+        "pnl": 1.92,
+        "cumulative_pnl": 346.81
+      },
+      {
+        "buy_date": "2024-03-20",
+        "sell_date": "2024-03-22",
+        "symbol": "MSFT",
+        "shares": 2.0,
+        "buy_price": 425.23,
+        "sell_price": 428.74,
+        "pnl": 7.02,
+        "cumulative_pnl": 353.83
+      },
+      {
+        "buy_date": "2024-03-21",
+        "sell_date": "2024-03-28",
+        "symbol": "AAPL",
+        "shares": 6.0,
+        "buy_price": 171.37,
+        "sell_price": 171.48,
+        "pnl": 0.66,
+        "cumulative_pnl": 354.49
+      },
+      {
+        "buy_date": "2024-03-28",
+        "sell_date": "2024-04-03",
+        "symbol": "AMD",
+        "shares": 14.0,
+        "buy_price": 180.49,
+        "sell_price": 180.77,
+        "pnl": 3.92,
+        "cumulative_pnl": 358.41
+      },
+      {
+        "buy_date": "2024-04-02",
+        "sell_date": "2024-04-11",
+        "symbol": "TSLA",
+        "shares": 12.0,
+        "buy_price": 166.63,
+        "sell_price": 174.6,
+        "pnl": 95.64,
+        "cumulative_pnl": 454.05
+      },
+      {
+        "buy_date": "2024-02-27",
+        "sell_date": "2024-04-19",
+        "symbol": "NVDA",
+        "shares": 13.0,
+        "buy_price": 78.7,
+        "sell_price": 76.2,
+        "pnl": -32.5,
+        "cumulative_pnl": 421.55
+      },
+      {
+        "buy_date": "2024-04-23",
+        "sell_date": "2024-05-01",
+        "symbol": "TSLA",
+        "shares": 14.0,
+        "buy_price": 144.68,
+        "sell_price": 179.99,
+        "pnl": 494.34,
+        "cumulative_pnl": 915.89
+      },
+      {
+        "buy_date": "2024-05-02",
+        "sell_date": "2024-05-06",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 180.01,
+        "sell_price": 184.76,
+        "pnl": 28.5,
+        "cumulative_pnl": 944.39
+      },
+      {
+        "buy_date": "2024-05-13",
+        "sell_date": "2024-05-20",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 171.89,
+        "sell_price": 174.95,
+        "pnl": 18.36,
+        "cumulative_pnl": 962.75
+      },
+      {
+        "buy_date": "2024-04-11",
+        "sell_date": "2024-06-03",
+        "symbol": "AMD",
+        "shares": 15.0,
+        "buy_price": 170.5,
+        "sell_price": 163.55,
+        "pnl": -104.25,
+        "cumulative_pnl": 858.5
+      },
+      {
+        "buy_date": "2024-05-29",
+        "sell_date": "2024-06-07",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 176.19,
+        "sell_price": 177.48,
+        "pnl": 7.74,
+        "cumulative_pnl": 866.24
+      },
+      {
+        "buy_date": "2024-06-10",
+        "sell_date": "2024-06-12",
+        "symbol": "TSLA",
+        "shares": 12.0,
+        "buy_price": 173.79,
+        "sell_price": 177.29,
+        "pnl": 42.0,
+        "cumulative_pnl": 908.24
+      },
+      {
+        "buy_date": "2024-06-14",
+        "sell_date": "2024-06-27",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 178.01,
+        "sell_price": 197.42,
+        "pnl": 116.46,
+        "cumulative_pnl": 1024.7
+      },
+      {
+        "buy_date": "2024-07-03",
+        "sell_date": "2024-07-16",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 246.39,
+        "sell_price": 256.56,
+        "pnl": 61.02,
+        "cumulative_pnl": 1085.72
+      },
+      {
+        "buy_date": "2024-07-17",
+        "sell_date": "2024-07-22",
+        "symbol": "TSLA",
+        "shares": 6.0,
+        "buy_price": 248.5,
+        "sell_price": 251.51,
+        "pnl": 18.06,
+        "cumulative_pnl": 1103.78
+      },
+      {
+        "buy_date": "2024-06-14",
+        "sell_date": "2024-08-01",
+        "symbol": "NVDA",
+        "shares": 15.0,
+        "buy_price": 131.88,
+        "sell_price": 109.21,
+        "pnl": -340.05,
+        "cumulative_pnl": 763.73
+      },
+      {
+        "buy_date": "2024-08-01",
+        "sell_date": "2024-08-13",
+        "symbol": "AAPL",
+        "shares": 11.0,
+        "buy_price": 218.36,
+        "sell_price": 221.27,
+        "pnl": 32.01,
+        "cumulative_pnl": 795.74
+      },
+      {
+        "buy_date": "2024-08-15",
+        "sell_date": "2024-08-20",
+        "symbol": "TSLA",
+        "shares": 7.0,
+        "buy_price": 214.14,
+        "sell_price": 221.1,
+        "pnl": 48.72,
+        "cumulative_pnl": 844.46
+      },
+      {
+        "buy_date": "2024-08-27",
+        "sell_date": "2024-08-30",
+        "symbol": "MSFT",
+        "shares": 2.0,
+        "buy_price": 413.84,
+        "sell_price": 417.14,
+        "pnl": 6.6,
+        "cumulative_pnl": 851.06
+      },
+      {
+        "buy_date": "2024-09-03",
+        "sell_date": "2024-09-10",
+        "symbol": "TSLA",
+        "shares": 9.0,
+        "buy_price": 210.6,
+        "sell_price": 226.17,
+        "pnl": 140.13,
+        "cumulative_pnl": 991.19
+      },
+      {
+        "buy_date": "2024-08-29",
+        "sell_date": "2024-09-11",
+        "symbol": "AMD",
+        "shares": 14.0,
+        "buy_price": 145.49,
+        "sell_price": 149.86,
+        "pnl": 61.18,
+        "cumulative_pnl": 1052.37
+      },
+      {
+        "buy_date": "2024-09-18",
+        "sell_date": "2024-09-24",
+        "symbol": "TSLA",
+        "shares": 7.0,
+        "buy_price": 227.2,
+        "sell_price": 254.27,
+        "pnl": 189.49,
+        "cumulative_pnl": 1241.86
+      },
+      {
+        "buy_date": "2024-09-18",
+        "sell_date": "2024-09-27",
+        "symbol": "AAPL",
+        "shares": 7.0,
+        "buy_price": 220.69,
+        "sell_price": 227.79,
+        "pnl": 49.7,
+        "cumulative_pnl": 1291.56
+      },
+      {
+        "buy_date": "2024-09-18",
+        "sell_date": "2024-10-22",
+        "symbol": "MSFT",
+        "shares": 6.0,
+        "buy_price": 430.81,
+        "sell_price": 427.51,
+        "pnl": -19.8,
+        "cumulative_pnl": 1271.76
+      },
+      {
+        "buy_date": "2024-09-27",
+        "sell_date": "2024-10-23",
+        "symbol": "TSLA",
+        "shares": 10.0,
+        "buy_price": 260.46,
+        "sell_price": 213.65,
+        "pnl": -468.1,
+        "cumulative_pnl": 803.66
+      },
+      {
+        "buy_date": "2024-09-19",
+        "sell_date": "2024-11-11",
+        "symbol": "AMD",
+        "shares": 13.0,
+        "buy_price": 156.74,
+        "sell_price": 147.35,
+        "pnl": -122.07,
+        "cumulative_pnl": 681.59
+      }
+    ],
+    "equity_curve": [
+      {
+        "date": "2024-01-18",
+        "cumulative_pnl": 29.81
+      },
+      {
+        "date": "2024-02-06",
+        "cumulative_pnl": 44.61
+      },
+      {
+        "date": "2024-02-09",
+        "cumulative_pnl": 122.48
+      },
+      {
+        "date": "2024-02-23",
+        "cumulative_pnl": 108.07
+      },
+      {
+        "date": "2024-02-26",
+        "cumulative_pnl": 323.39
+      },
+      {
+        "date": "2024-02-29",
+        "cumulative_pnl": 344.89
+      },
+      {
+        "date": "2024-03-20",
+        "cumulative_pnl": 346.81
+      },
+      {
+        "date": "2024-03-22",
+        "cumulative_pnl": 353.83
+      },
+      {
+        "date": "2024-03-28",
+        "cumulative_pnl": 354.49
+      },
+      {
+        "date": "2024-04-03",
+        "cumulative_pnl": 358.41
+      },
+      {
+        "date": "2024-04-11",
+        "cumulative_pnl": 454.05
+      },
+      {
+        "date": "2024-04-19",
+        "cumulative_pnl": 421.55
+      },
+      {
+        "date": "2024-05-01",
+        "cumulative_pnl": 915.89
+      },
+      {
+        "date": "2024-05-06",
+        "cumulative_pnl": 944.39
+      },
+      {
+        "date": "2024-05-20",
+        "cumulative_pnl": 962.75
+      },
+      {
+        "date": "2024-06-03",
+        "cumulative_pnl": 858.5
+      },
+      {
+        "date": "2024-06-07",
+        "cumulative_pnl": 866.24
+      },
+      {
+        "date": "2024-06-12",
+        "cumulative_pnl": 908.24
+      },
+      {
+        "date": "2024-06-27",
+        "cumulative_pnl": 1024.7
+      },
+      {
+        "date": "2024-07-16",
+        "cumulative_pnl": 1085.72
+      },
+      {
+        "date": "2024-07-22",
+        "cumulative_pnl": 1103.78
+      },
+      {
+        "date": "2024-08-01",
+        "cumulative_pnl": 763.73
+      },
+      {
+        "date": "2024-08-13",
+        "cumulative_pnl": 795.74
+      },
+      {
+        "date": "2024-08-20",
+        "cumulative_pnl": 844.46
+      },
+      {
+        "date": "2024-08-30",
+        "cumulative_pnl": 851.06
+      },
+      {
+        "date": "2024-09-10",
+        "cumulative_pnl": 991.19
+      },
+      {
+        "date": "2024-09-11",
+        "cumulative_pnl": 1052.37
+      },
+      {
+        "date": "2024-09-24",
+        "cumulative_pnl": 1241.86
+      },
+      {
+        "date": "2024-09-27",
+        "cumulative_pnl": 1291.56
+      },
+      {
+        "date": "2024-10-22",
+        "cumulative_pnl": 1271.76
+      },
+      {
+        "date": "2024-10-23",
+        "cumulative_pnl": 803.66
+      },
+      {
+        "date": "2024-11-11",
+        "cumulative_pnl": 681.59
+      }
+    ],
+    "total_pnl": 681.59,
+    "total_return_pct": 1.2207,
+    "avg_holding_days_winners": 7.44,
+    "avg_holding_days_losers": 41.57
+  },
+  "commissions": {
+    "total_commission_usd": 0.0,
+    "per_trade_avg_usd": 0.0,
+    "num_trades": 64,
+    "commission_rate": 0.0,
+    "is_pct": false
+  },
+  "slippage": {
+    "total_slippage_usd": 56.1762,
+    "per_trade_avg_usd": 0.8778,
+    "num_trades": 64,
+    "slippage_pct_used": 0.0005,
+    "preset": null
+  },
+  "bid_ask_spread": {
+    "total_spread_usd": 112.3528,
+    "per_trade_avg_usd": 1.7555,
+    "num_trades": 64,
+    "spread_pct_used": 0.002,
+    "preset": null
+  },
+  "significance": {
+    "verdict": "NOT_SIGNIFICANT",
+    "verdict_description": "The tests could not confirm a genuine edge. Your results may still be real, but we cannot rule out random chance with the current data. More trades or a stronger strategy are needed.",
+    "confidence_level": 0.95,
+    "summary": "No significant edge detected. Passed 1/4 tests. Results are consistent with random chance at \u03b1=0.05.",
+    "trade_count": 32,
+    "min_trade_count_met": true,
+    "min_trade_count_description": "At least 30 trades are needed so that statistical patterns are likely to hold up \u2014 smaller samples are too easily distorted by a few lucky or unlucky trades.",
+    "ttest": {
+      "t_statistic": 0.779313,
+      "p_value": 0.441704,
+      "significant": false,
+      "interpretation": "Mean P&L=21.2997, t=0.779, p=0.4417. Result is NOT significant (p >= 0.05): cannot rule out random chance."
+    },
+    "bootstrap_ci": {
+      "mean": 21.299688,
+      "ci_lower": -32.749,
+      "ci_upper": 73.192969,
+      "ci_excludes_zero": false,
+      "interpretation": "95% bootstrap CI: [-32.7490, 73.1930] around mean=21.2997. CI includes zero \u2014 edge is not reliably distinguished from chance."
+    },
+    "sharpe": {
+      "sharpe_ratio": 0.137764,
+      "t_statistic": 0.779313,
+      "p_value": 0.441704,
+      "significant": false,
+      "interpretation": "Per-trade Sharpe=0.1378, t=0.779, p=0.4417. Sharpe is NOT significantly different from zero (p >= 0.05)."
+    },
+    "winrate": {
+      "win_rate": 0.78125,
+      "wins": 25,
+      "losses": 7,
+      "p_value": 0.002102,
+      "significant": true,
+      "interpretation": "Win rate=78.12% (25W / 7L), p=0.0021 vs H0=50%. Result IS significant: win rate is above chance level."
+    },
+    "warnings": []
+  },
+  "spy_benchmark": {
+    "start_date": "2024-01-12",
+    "end_date": "2024-11-11",
+    "actual_start_date": "2024-01-12",
+    "actual_end_date": "2024-11-11",
+    "start_price": 460.0751,
+    "end_price": 583.3519,
+    "total_return_pct": 26.7949
+  },
+  "qqq_benchmark": {
+    "start_date": "2024-01-12",
+    "end_date": "2024-11-11",
+    "actual_start_date": "2024-01-12",
+    "actual_end_date": "2024-11-11",
+    "start_price": 403.0078,
+    "end_price": 507.8054,
+    "total_return_pct": 26.0039
+  },
+  "num_trades": 64,
+  "issue_counts": {
+    "disposition_effect": 1,
+    "overtrading": 1,
+    "concentration_risk": 1
+  },
+  "is_sample": true
+}

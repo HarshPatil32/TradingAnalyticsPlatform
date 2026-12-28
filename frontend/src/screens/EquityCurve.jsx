@@ -8,6 +8,7 @@ import {
   ResponsiveContainer,
   ReferenceLine,
 } from 'recharts'
+import { fmtUsd } from './tradeReportHelpers'
 
 export default function EquityCurve({ equityCurve }) {
   if (!equityCurve || equityCurve.length < 2) return null
@@ -36,8 +37,8 @@ export default function EquityCurve({ equityCurve }) {
             tick={{ fill: '#71717a', fontSize: 11 }}
             tickLine={false}
             axisLine={false}
-            tickFormatter={(v) => `$${v.toFixed(0)}`}
-            width={55}
+            tickFormatter={(v) => fmtUsd(v)}
+            width={65}
           />
           <Tooltip
             contentStyle={{
@@ -46,7 +47,7 @@ export default function EquityCurve({ equityCurve }) {
               borderRadius: 8,
             }}
             labelStyle={{ color: '#a1a1aa', fontSize: 12 }}
-            formatter={(val) => [`$${Number(val).toFixed(2)}`, 'Cumulative P&L']}
+            formatter={(val) => [fmtUsd(Number(val), 2), 'Cumulative P&L']}
           />
           <ReferenceLine y={0} stroke="#3f3f46" strokeDasharray="3 3" />
           <Line
